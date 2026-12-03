@@ -1,0 +1,31 @@
+Installazione
+cd server
+npm init -y
+npm install express socket.io pg dotenv iconv-lite
+npm install -D typescript @types/node @types/express @types/pg ts-node
+npx tsc --init
+cd ..
+
+
+Build completo
+# 1. Compila il frontend React in client\dist\
+cd client
+npm run build
+
+# 2. Compila il backend TypeScript in server\dist\
+cd ..\server
+npx tsc
+cd ..
+
+Avvio:
+node server\dist\server.js
+
+Avvio prod
+# Installa PM2 globalmente (solo la prima volta)
+npm install -g pm2
+
+# Avvia il server in background e salva la configurazione
+pm2 start server\dist\server.js --name sagra-pos
+pm2 save
+
+http://localhost:3000
