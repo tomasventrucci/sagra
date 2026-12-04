@@ -1,56 +1,173 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Edit3, Printer, X } from 'lucide-react';
+import { Edit3, Plus, Printer, Trash2 } from 'lucide-react';
+import { AdminEditDialog } from './AdminEditDialog';
 
-interface PrinterRecord { id: number; name: string; printer_ip: string; printer_port: number; codepage_byte: number; enable_buzzer: boolean; is_active: boolean; }
-type PrinterForm = Omit<PrinterRecord, 'id' | 'is_active'> & { id?: number; is_active: boolean };
-const empty: PrinterForm = { name: '', printer_ip: '', printer_port: 9100, codepage_byte: 19, enable_buzzer: true, is_active: true };
+interface PrinterRecord { id: number; name: string; printer_ip: string; printer_port: number; codepage_byte: number; enable_buzzer: boolean; is_active: boolean; profile_id: number; profile_name: string; }
+interface PrintProfile { id: number; name: string; header_text: string; footer_text: string; printer_count: number; }
+type PrinterForm = Omit<PrinterRecord, 'id' | 'profile_name'> & { id?: number };
+type ProfileForm = Pick<PrintProfile, 'name' | 'header_text' | 'footer_text'> & { id?: number };
+const emptyPrinter: PrinterForm = { name: '', printer_ip: '', printer_port: 9100, codepage_byte: 19, enable_buzzer: true, is_active: true, profile_id: 0 };
+const emptyProfile: ProfileForm = { name: '', header_text: '', footer_text: '' };
 const exportPrinters = (printers: PrinterRecord[]) => {
   const quote = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const rows: unknown[][] = [['id_stampante', 'nome', 'ip', 'porta', 'codepage_byte', 'cicalino', 'attiva'], ...printers.map((p) => [p.id, p.name, p.printer_ip, p.printer_port, p.codepage_byte, p.enable_buzzer, p.is_active])];
+  const rows: unknown[][] = [['id_stampante', 'nome', 'ip', 'porta', 'codepage_byte', 'cicalino', 'profilo', 'attiva'], ...printers.map((p) => [p.id, p.name, p.printer_ip, p.printer_port, p.codepage_byte, p.enable_buzzer, p.profile_name, p.is_active])];
   const blob = new Blob(['\ufeff' + rows.map((r) => r.map(quote).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'stampanti.csv'; a.click(); URL.revokeObjectURL(url);
 };
 
-export function AdminPrintersView({ token, onAuthExpired }: { token: string; onAuthExpired: () => void }) {
+export function AdminPrintersView({ token, eventId, eventName, onAuthExpired }: { token: string; eventId: number | null; eventName: string; onAuthExpired: () => void }) {
   const headers = useMemo(() => ({ Authorization: `Bearer ${token}` }), [token]);
+  const eventQuery = eventId ? `?eventId=${eventId}` : '';
+  const [tab, setTab] = useState<'PRINTERS' | 'PROFILES'>('PRINTERS');
   const [printers, setPrinters] = useState<PrinterRecord[]>([]);
-  const [form, setForm] = useState<PrinterForm>(empty);
+  const [profiles, setProfiles] = useState<PrintProfile[]>([]);
+  const [printerForm, setPrinterForm] = useState<PrinterForm>(emptyPrinter);
+  const [editingPrinter, setEditingPrinter] = useState<PrinterRecord | null>(null);
+  const [editPrinterForm, setEditPrinterForm] = useState<PrinterForm>(emptyPrinter);
+  const [profileForm, setProfileForm] = useState<ProfileForm>(emptyProfile);
+  const [editingProfile, setEditingProfile] = useState<PrintProfile | null>(null);
+  const [editProfileForm, setEditProfileForm] = useState<ProfileForm>(emptyProfile);
+  const [deletePrinterTarget, setDeletePrinterTarget] = useState<PrinterRecord | null>(null);
+  const [deleteProfileTarget, setDeleteProfileTarget] = useState<PrintProfile | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
-  const load = async () => {
-    const response = await fetch('/api/admin/printers', { headers }); const data = await response.json();
+  const [testingId, setTestingId] = useState<number | null>(null);
+
+  const loadPrinters = async () => {
+    if (!eventId) { setPrinters([]); return; }
+    const response = await fetch(`/api/admin/printers${eventQuery}`, { headers }); const data = await response.json();
     if (response.status === 403) onAuthExpired();
     if (!response.ok) throw new Error(data.error || 'Impossibile caricare le stampanti.');
     setPrinters(data);
   };
-  useEffect(() => { void load().catch((e) => setError(e.message)); }, [headers]);
-  const edit = (p: PrinterRecord) => setForm({ id: p.id, name: p.name, printer_ip: p.printer_ip, printer_port: p.printer_port, codepage_byte: p.codepage_byte, enable_buzzer: p.enable_buzzer, is_active: p.is_active });
-  const submit = async (event: React.FormEvent) => {
+  const loadProfiles = async () => {
+    if (!eventId) { setProfiles([]); return; }
+    const response = await fetch(`/api/admin/print-profiles${eventQuery}`, { headers }); const data = await response.json();
+    if (response.status === 403) onAuthExpired();
+    if (!response.ok) throw new Error(data.error || 'Impossibile caricare i profili.');
+    setProfiles(data);
+  };
+  const loadAll = async () => { await Promise.all([loadPrinters(), loadProfiles()]); };
+  useEffect(() => { void loadAll().catch((e) => setError(e.message)); }, [headers, eventId]);
+
+  const savePrinter = async (event: React.FormEvent, form: PrinterForm, isEdit: boolean) => {
     event.preventDefault(); setSaving(true); setError(''); setNotice('');
     try {
       const { id, ...body } = form;
-      const response = await fetch(id ? `/api/admin/printers/${id}` : '/api/admin/printers', { method: id ? 'PUT' : 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const response = await fetch(`${isEdit ? `/api/admin/printers/${id}` : '/api/admin/printers'}${eventQuery}`, { method: isEdit ? 'PUT' : 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const data = response.status === 204 ? null : await response.json();
-      if (!response.ok) { if (response.status === 403) onAuthExpired(); throw new Error(data?.error || 'Salvataggio stampante non riuscito.'); }
-      setForm(empty); await load(); setNotice(id ? 'Stampante aggiornata.' : 'Stampante configurata.');
+      if (response.status === 403) onAuthExpired();
+      if (!response.ok) throw new Error(data?.error || 'Salvataggio stampante non riuscito.');
+      if (isEdit) setEditingPrinter(null); else setPrinterForm({ ...emptyPrinter, profile_id: profiles[0]?.id ?? 0 });
+      await loadAll(); setNotice(isEdit ? 'Stampante aggiornata.' : 'Stampante configurata.');
     } catch (e) { setError(e instanceof Error ? e.message : 'Errore di connessione.'); }
     finally { setSaving(false); }
   };
-  return <main className="p-4 max-w-5xl mx-auto w-full space-y-5">
-    <header><h2 className="text-2xl font-extrabold text-slate-900">Gestione stampanti</h2><p className="text-slate-500">Configura le stampanti LAN da assegnare ai reparti.</p></header>
-    <form onSubmit={submit} className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 md:p-6 space-y-4">
-      <div className="flex justify-between items-center"><h3 className="font-bold text-lg">{form.id ? 'Modifica stampante' : 'Nuova stampante'}</h3>{form.id && <button type="button" onClick={() => setForm(empty)} className="flex items-center gap-1 text-slate-500"><X size={18}/> Annulla</button>}</div>
-      <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-3">
-        <label className="text-sm font-semibold">Nome<input required maxLength={50} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="mt-1 w-full rounded-lg border p-2.5" /></label>
-        <label className="text-sm font-semibold">Indirizzo IP<input required placeholder="192.168.1.201" value={form.printer_ip} onChange={(e) => setForm({ ...form, printer_ip: e.target.value })} className="mt-1 w-full rounded-lg border p-2.5" /></label>
-        <label className="text-sm font-semibold">Porta<input required type="number" min="1" max="65535" value={form.printer_port} onChange={(e) => setForm({ ...form, printer_port: Number(e.target.value) })} className="mt-1 w-full rounded-lg border p-2.5" /></label>
-        <label className="text-sm font-semibold">Code page<input required type="number" min="0" max="255" value={form.codepage_byte} onChange={(e) => setForm({ ...form, codepage_byte: Number(e.target.value) })} className="mt-1 w-full rounded-lg border p-2.5" /></label>
-      </div>
-      <div className="flex flex-wrap gap-5 text-sm font-medium"><label className="flex gap-2 items-center"><input type="checkbox" checked={form.enable_buzzer} onChange={(e) => setForm({ ...form, enable_buzzer: e.target.checked })}/> Attiva cicalino</label>{form.id && <label className="flex gap-2 items-center"><input type="checkbox" checked={form.is_active} onChange={(e) => setForm({ ...form, is_active: e.target.checked })}/> Stampante attiva</label>}</div>
-      {error && <p role="alert" className="bg-red-50 text-red-700 p-3 rounded-lg">{error}</p>}{notice && <p role="status" className="bg-emerald-50 text-emerald-800 p-3 rounded-lg">{notice}</p>}
-      <button disabled={saving} className="rounded-xl bg-blue-700 px-5 py-3 font-bold text-white disabled:opacity-50">{saving ? 'Salvataggio…' : form.id ? 'Salva stampante' : 'Configura stampante'}</button>
-    </form>
-    <section className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100"><div className="p-4 flex justify-between items-center"><h3 className="font-bold">Stampanti configurate ({printers.length})</h3><button type="button" onClick={() => exportPrinters(printers)} className="rounded-lg border px-3 py-2 text-sm font-semibold">Esporta CSV</button></div>{printers.length ? printers.map((p) => <article key={p.id} className="p-4 flex items-center justify-between gap-3"><div className="flex gap-3 items-center"><Printer className="text-slate-400"/><div><p className="font-bold">{p.name}{!p.is_active && <span className="ml-2 text-xs text-amber-700">Inattiva</span>}</p><p className="text-sm text-slate-500">{p.printer_ip}:{p.printer_port} · Code page {p.codepage_byte} · {p.enable_buzzer ? 'Cicalino attivo' : 'Senza cicalino'}</p></div></div><button type="button" onClick={() => edit(p)} className="rounded-lg border px-3 py-2 font-semibold flex items-center gap-2"><Edit3 size={16}/> Modifica</button></article>) : <p className="p-5 text-slate-500">Nessuna stampante configurata.</p>}</section>
+  const openEditPrinter = (printer: PrinterRecord) => {
+    setEditingPrinter(printer);
+    setEditPrinterForm({ id: printer.id, name: printer.name, printer_ip: printer.printer_ip, printer_port: printer.printer_port, codepage_byte: printer.codepage_byte, enable_buzzer: printer.enable_buzzer, is_active: printer.is_active, profile_id: printer.profile_id });
+    setError('');
+  };
+  const saveProfile = async (event: React.FormEvent, form: ProfileForm, isEdit: boolean) => {
+    event.preventDefault(); setSaving(true); setError(''); setNotice('');
+    try {
+      const { id, ...body } = form;
+      const response = await fetch(`${isEdit ? `/api/admin/print-profiles/${id}` : '/api/admin/print-profiles'}${eventQuery}`, { method: isEdit ? 'PUT' : 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = response.status === 204 ? null : await response.json();
+      if (response.status === 403) onAuthExpired();
+      if (!response.ok) throw new Error(data?.error || 'Salvataggio profilo non riuscito.');
+      if (isEdit) setEditingProfile(null); else setProfileForm(emptyProfile);
+      await loadProfiles(); setNotice(isEdit ? 'Profilo aggiornato.' : 'Profilo creato.');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Errore di connessione.'); }
+    finally { setSaving(false); }
+  };
+  const openEditProfile = (profile: PrintProfile) => {
+    setEditingProfile(profile);
+    setEditProfileForm({ id: profile.id, name: profile.name, header_text: profile.header_text, footer_text: profile.footer_text });
+    setError('');
+  };
+  const removePrinter = async () => {
+    if (!deletePrinterTarget) return;
+    setSaving(true); setError('');
+    try {
+      const response = await fetch(`/api/admin/printers/${deletePrinterTarget.id}${eventQuery}`, { method: 'DELETE', headers });
+      const data = response.status === 204 ? null : await response.json();
+      if (response.status === 403) onAuthExpired();
+      if (!response.ok) throw new Error(data?.error || 'Eliminazione stampante non riuscita.');
+      setDeletePrinterTarget(null); await loadAll(); setNotice('Stampante eliminata.');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Errore di connessione.'); }
+    finally { setSaving(false); }
+  };
+  const removeProfile = async () => {
+    if (!deleteProfileTarget) return;
+    setSaving(true); setError('');
+    try {
+      const response = await fetch(`/api/admin/print-profiles/${deleteProfileTarget.id}${eventQuery}`, { method: 'DELETE', headers });
+      const data = response.status === 204 ? null : await response.json();
+      if (response.status === 403) onAuthExpired();
+      if (!response.ok) throw new Error(data?.error || 'Eliminazione profilo non riuscita.');
+      setDeleteProfileTarget(null); await loadProfiles(); setNotice('Profilo eliminato.');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Errore di connessione.'); }
+    finally { setSaving(false); }
+  };
+  const testPrinter = async (printer: PrinterRecord) => {
+    setTestingId(printer.id); setError(''); setNotice('');
+    try {
+      const response = await fetch(`/api/admin/printers/${printer.id}/test${eventQuery}`, { method: 'POST', headers }); const data = await response.json();
+      if (response.status === 403) onAuthExpired();
+      if (!response.ok) throw new Error(data.error || 'Stampa di prova non riuscita.');
+      setNotice(data.message || `Stampa di prova inviata a ${printer.name}.`);
+    } catch (e) { setError(e instanceof Error ? e.message : 'Errore di connessione.'); }
+    finally { setTestingId(null); }
+  };
+
+  const printerFields = (form: PrinterForm, setForm: (next: PrinterForm) => void, editing = false) => <>
+    <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+      <label className="text-sm font-semibold">Nome<input required maxLength={50} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="mt-1 w-full rounded-lg border p-2.5" /></label>
+      <label className="text-sm font-semibold">Indirizzo IP<input required placeholder="192.168.1.201" value={form.printer_ip} onChange={(e) => setForm({ ...form, printer_ip: e.target.value })} className="mt-1 w-full rounded-lg border p-2.5" /></label>
+      <label className="text-sm font-semibold">Profilo di stampa<select required value={form.profile_id || ''} onChange={(e) => setForm({ ...form, profile_id: Number(e.target.value) })} className="mt-1 w-full rounded-lg border bg-white p-2.5"><option value="" disabled>Seleziona un profilo</option>{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></label>
+      <label className="text-sm font-semibold">Porta<input required type="number" min="1" max="65535" value={form.printer_port} onChange={(e) => setForm({ ...form, printer_port: Number(e.target.value) })} className="mt-1 w-full rounded-lg border p-2.5" /></label>
+      <label className="text-sm font-semibold">Code page<input required type="number" min="0" max="255" value={form.codepage_byte} onChange={(e) => setForm({ ...form, codepage_byte: Number(e.target.value) })} className="mt-1 w-full rounded-lg border p-2.5" /></label>
+    </div>
+    <div className="flex flex-wrap gap-5 text-sm font-medium"><label className="flex items-center gap-2"><input type="checkbox" checked={form.enable_buzzer} onChange={(e) => setForm({ ...form, enable_buzzer: e.target.checked })}/> Attiva cicalino</label>{editing && <label className="flex items-center gap-2"><input type="checkbox" checked={form.is_active} onChange={(e) => setForm({ ...form, is_active: e.target.checked })}/> Stampante attiva</label>}</div>
+  </>;
+  const profileFields = (form: ProfileForm, setForm: (next: ProfileForm) => void) => <>
+    <label className="block text-sm font-semibold">Nome profilo<input required maxLength={50} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="es. Interno, Esterno, Cucina" className="mt-1 w-full rounded-lg border p-2.5 font-normal" /></label>
+    <label className="block text-sm font-semibold">Header / intestazione<textarea maxLength={1000} rows={3} value={form.header_text} onChange={(e) => setForm({ ...form, header_text: e.target.value })} placeholder="Testo iniziale facoltativo" className="mt-1 w-full rounded-lg border p-3 font-normal" /></label>
+    <label className="block text-sm font-semibold">Footer / piè di pagina<textarea maxLength={1000} rows={3} value={form.footer_text} onChange={(e) => setForm({ ...form, footer_text: e.target.value })} placeholder="Testo finale facoltativo" className="mt-1 w-full rounded-lg border p-3 font-normal" /></label>
+  </>;
+  return <main className="mx-auto w-full max-w-5xl space-y-5 p-4">
+    <header><h2 className="text-2xl font-extrabold text-slate-900">Stampanti e profili · {eventName || 'nessuna sagra selezionata'}</h2><p className="text-slate-500">Gestisci i dispositivi LAN e i formati di stampa di questa edizione.</p></header>
+    {error && !editingPrinter && !editingProfile && !deletePrinterTarget && !deleteProfileTarget && <p role="alert" className="rounded-lg bg-red-50 p-3 text-red-700">{error}</p>}{notice && <p role="status" className="rounded-lg bg-emerald-50 p-3 text-emerald-800">{notice}</p>}
+    {!eventId ? <p className="rounded-xl bg-amber-50 p-4 text-amber-900">Seleziona un’edizione dalla sezione Sagre.</p> : <>
+      <nav className="flex gap-2 border-b border-slate-200" role="tablist" aria-label="Gestione stampanti">
+        {([['PRINTERS', 'Stampanti'], ['PROFILES', 'Profili stampa']] as const).map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => { setTab(key); setError(''); setNotice(''); }} className={`border-b-2 px-4 py-3 font-bold ${tab === key ? 'border-blue-700 text-blue-800' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>{label}</button>)}
+      </nav>
+      {tab === 'PRINTERS' ? <div className="space-y-5">
+        <form onSubmit={(e) => void savePrinter(e, printerForm, false)} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:p-6">
+          <h3 className="text-lg font-bold">Nuova stampante</h3>
+          {printerFields(printerForm, setPrinterForm)}
+          {profiles.length === 0 && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Crea prima un profilo nella scheda “Profili stampa”.</p>}
+          <button disabled={saving || profiles.length === 0} className="rounded-xl bg-blue-700 px-5 py-3 font-bold text-white disabled:opacity-50">{saving ? 'Salvataggio…' : 'Crea stampante'}</button>
+        </form>
+        <section className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white"><div className="flex items-center justify-between p-4"><h3 className="font-bold">Stampanti configurate ({printers.length})</h3><button type="button" onClick={() => exportPrinters(printers)} className="rounded-lg border px-3 py-2 text-sm font-semibold">Esporta CSV</button></div>{printers.length ? printers.map((p) => <article key={p.id} className="flex flex-wrap items-center justify-between gap-3 p-4"><div className="flex items-center gap-3"><Printer className="text-slate-400"/><div><p className="font-bold">{p.name}{!p.is_active && <span className="ml-2 text-xs text-amber-700">Inattiva</span>}</p><p className="text-sm text-slate-500">{p.printer_ip}:{p.printer_port} · {p.profile_name} · Code page {p.codepage_byte} · {p.enable_buzzer ? 'Cicalino attivo' : 'Senza cicalino'}</p></div></div><div className="flex gap-2"><button type="button" disabled={testingId !== null} onClick={() => void testPrinter(p)} className="flex items-center gap-2 rounded-lg border px-3 py-2 font-semibold disabled:opacity-50"><Printer size={16}/>{testingId === p.id ? 'Invio…' : 'Stampa prova'}</button><button type="button" onClick={() => openEditPrinter(p)} className="flex items-center gap-2 rounded-lg border px-3 py-2 font-semibold"><Edit3 size={16}/> Modifica</button><button type="button" aria-label={`Elimina ${p.name}`} onClick={() => { setError(''); setDeletePrinterTarget(p); }} className="flex items-center gap-2 rounded-lg border border-red-200 px-3 py-2 font-semibold text-red-700"><Trash2 size={16}/> Elimina</button></div></article>) : <p className="p-5 text-slate-500">Nessuna stampante configurata.</p>}</section>
+      </div> : <div className="space-y-5">
+        <form onSubmit={(e) => void saveProfile(e, profileForm, false)} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:p-6">
+          <h3 className="text-lg font-bold">Nuovo profilo di stampa</h3>
+          {profileFields(profileForm, setProfileForm)}
+          <button disabled={saving} className="flex items-center gap-2 rounded-xl bg-blue-700 px-5 py-3 font-bold text-white disabled:opacity-50"><Plus size={18}/>{saving ? 'Salvataggio…' : 'Crea profilo'}</button>
+        </form>
+        <section className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white"><h3 className="p-4 font-bold">Profili configurati ({profiles.length})</h3>{profiles.length ? profiles.map((profile) => <article key={profile.id} className="flex flex-wrap items-center justify-between gap-3 p-4"><div><p className="font-bold">{profile.name}</p><p className="text-sm text-slate-500">{profile.printer_count} stampanti associate · Header {profile.header_text ? 'configurato' : 'vuoto'} · Footer {profile.footer_text ? 'configurato' : 'vuoto'}</p></div><div className="flex gap-2"><button type="button" onClick={() => openEditProfile(profile)} className="flex items-center gap-2 rounded-lg border px-3 py-2 font-semibold"><Edit3 size={16}/> Modifica</button><button type="button" disabled={profile.printer_count > 0} title={profile.printer_count > 0 ? 'Riassegna prima le stampanti associate.' : undefined} onClick={() => { setError(''); setDeleteProfileTarget(profile); }} className="flex items-center gap-2 rounded-lg border border-red-200 px-3 py-2 font-semibold text-red-700 disabled:cursor-not-allowed disabled:opacity-40"><Trash2 size={16}/> Elimina</button></div></article>) : <p className="p-5 text-slate-500">Nessun profilo configurato.</p>}</section>
+      </div>}
+    </>}
+    {editingPrinter && <AdminEditDialog title={`Modifica stampante · ${editingPrinter.name}`} saving={saving} onClose={() => setEditingPrinter(null)} onSubmit={(e) => void savePrinter(e, editPrinterForm, true)}>
+      {printerFields(editPrinterForm, setEditPrinterForm, true)}{error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-red-700">{error}</p>}
+    </AdminEditDialog>}
+    {editingProfile && <AdminEditDialog title={`Modifica profilo · ${editingProfile.name}`} saving={saving} onClose={() => setEditingProfile(null)} onSubmit={(e) => void saveProfile(e, editProfileForm, true)}>
+      {profileFields(editProfileForm, setEditProfileForm)}{error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-red-700">{error}</p>}
+    </AdminEditDialog>}
+    {deletePrinterTarget && <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"><section className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl"><h3 className="text-xl font-extrabold">Eliminare “{deletePrinterTarget.name}”?</h3><p className="mt-3 text-sm text-slate-600">La stampante non può essere eliminata se è assegnata a un reparto.</p>{error && <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-red-700">{error}</p>}<div className="mt-5 flex justify-end gap-2"><button type="button" disabled={saving} onClick={() => setDeletePrinterTarget(null)} className="rounded-lg border px-4 py-2.5 font-semibold">Annulla</button><button type="button" disabled={saving} onClick={() => void removePrinter()} className="rounded-lg bg-red-700 px-4 py-2.5 font-bold text-white disabled:opacity-50">{saving ? 'Eliminazione…' : 'Elimina stampante'}</button></div></section></div>}
+    {deleteProfileTarget && <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"><section className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl"><h3 className="text-xl font-extrabold">Eliminare il profilo “{deleteProfileTarget.name}”?</h3><p className="mt-3 text-sm text-slate-600">I profili assegnati a una stampante non possono essere eliminati. Riassegna prima le stampanti.</p>{error && <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-red-700">{error}</p>}<div className="mt-5 flex justify-end gap-2"><button type="button" disabled={saving} onClick={() => setDeleteProfileTarget(null)} className="rounded-lg border px-4 py-2.5 font-semibold">Annulla</button><button type="button" disabled={saving || deleteProfileTarget.printer_count > 0} onClick={() => void removeProfile()} className="rounded-lg bg-red-700 px-4 py-2.5 font-bold text-white disabled:opacity-50">{saving ? 'Eliminazione…' : 'Elimina profilo'}</button></div></section></div>}
   </main>;
 }

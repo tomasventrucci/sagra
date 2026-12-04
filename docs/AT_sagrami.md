@@ -19,6 +19,10 @@ L'intero ecosistema gira all'interno della rete locale della sagra, eliminando q
 
 ## 2. Schema del Database (PostgreSQL)
 
+La tabella `print_profiles` memorizza per ogni edizione profili nominati e modificabili, con i testi `header_text` e `footer_text`. Ogni stampante referenzia un profilo della stessa edizione tramite `profile_id`; il vincolo impedisce la cancellazione di un profilo ancora usato. I profili iniziali Interno ed Esterno possono essere modificati o rimossi se non assegnati.
+
+Le restrizioni di menu sono per utente ed edizione: `user_category_settings` abilita la modalità limitata e `user_category_permissions` elenca le categorie permesse. In assenza di una modalità limitata l'utente vede tutte le categorie; gli amministratori vedono sempre il menu completo. Menu e creazione ordine applicano entrambi il controllo.
+
 Per garantire precisione contabile al centesimo, tutti gli importi monetari sono salvati come `NUMERIC(10, 2)`. I prezzi unitari e i flag di categoria vengono copiati nelle righe d'ordine al momento della vendita per preservare l'integrità storica in caso di modifiche future al listino.
 
 ```sql
@@ -67,6 +71,7 @@ CREATE TABLE products (
     price NUMERIC(10, 2) NOT NULL,
     track_stock BOOLEAN DEFAULT FALSE,
     stock_qty INTEGER DEFAULT 0, -- Porzioni disponibili
+    variation_required BOOLEAN NOT NULL DEFAULT FALSE, -- Obbligo configurabile per singolo articolo
     is_active BOOLEAN DEFAULT TRUE
 );
 
@@ -287,14 +292,22 @@ Metodo: CONTANTI
 | POST | `/api/orders/:id/reprint` | Operatore | Ristampa le comande di un ordine marcandole come `*** RISTAMPA ***`. |
 | PATCH | `/api/products/:id/stock` | Admin | Rifornimento rapido giacenze durante la serata (+10, +20 porzioni). |
 | GET | `/api/admin/menu` | Admin | Elenca categorie, reparti e tutti gli articoli, inclusi quelli nascosti. Richiede sessione admin. |
-| POST | `/api/admin/products` | Admin | Crea un articolo con prezzo, categoria, reparto, giacenza, variazioni e visibilità. |
+| POST | `/api/admin/products` | Admin | Crea un articolo con prezzo, categoria, reparto, giacenza, variazioni e visibilità; `variation_required` rende obbligatoria la scelta di una variazione attiva. |
 | PUT | `/api/admin/products/:id` | Admin | Modifica un articolo; la disattivazione lo nasconde senza cancellarlo dallo storico. |
-| GET / POST / PUT | `/api/admin/printers[/:id]` | Admin | Elenca, configura e modifica stampanti LAN; impedisce di disattivare una stampante usata da reparti attivi. |
+| GET / POST / PUT / DELETE | `/api/admin/printers[/:id]` | Admin | Gestisce le stampanti LAN e il profilo assegnato; impedisce di disattivare o cancellare una stampante usata da reparti attivi. |
+| GET / POST / PUT / DELETE | `/api/admin/print-profiles[/:id]` | Admin | Elenca, crea, modifica ed elimina profili per edizione; rifiuta l'eliminazione quando il profilo è assegnato a una stampante. |
+| GET / PUT | `/api/admin/users/:id/categories` | Admin | Legge e aggiorna le categorie abilitate per l'utente nell'edizione indicata; categorie e utenti di altre edizioni non sono associabili. |
+| POST | `/api/admin/printers/:id/test` | Admin | Invia un ticket di prova ESC/POS alla stampante dell'edizione selezionata e segnala eventuali errori di connessione. |
 | POST / PUT | `/api/admin/departments[/:id]` | Admin | Crea o modifica reparto, associandolo a `printer_id` e scegliendo la stampa coperti. |
 | GET | `/api/admin/users` | Admin | Elenca utenti e tipologie senza esporre i PIN. |
 | POST / PUT / DELETE | `/api/admin/users[/:id]` | Admin | Crea, modifica (PIN opzionale), disattiva o cancella un utente. La cancellazione rimuove anche i relativi ordini di test (`ON DELETE CASCADE`). |
-| GET | `/api/reports/summary` | Admin | Calcola KPI, venduto per articolo e incassi. Query params: `?eventId=1&userIds=2,5,8&from=...&to=...` |
-| POST | `/api/reports/print` | Admin | Formatta e invia alla stampante termica selezionata il report Totali Attuali o Chiusura Turno Operatore/i. |
+| GET | `/api/admin/reports/meta` | Admin | Restituisce sagre/edizioni, operatori e stampanti disponibili per i filtri/report. |
+| GET | `/api/admin/reports/summary` | Admin | Calcola KPI, pagamenti, sconti, venduto per articolo/variazione, stock e riepilogo operatori. Query: `?eventId=1&userIds=2,5,8&from=...&to=...`. Esclude ordini annullati; `UNPAID` è separato dagli incassi. |
+| POST | `/api/admin/reports/print` | Admin | Invia alla stampante selezionata i report `TOTALS` o `SHIFT`, usando gli stessi filtri della dashboard. |
+| GET | `/api/admin/events` | Admin | Elenca sagre/edizioni e indica quella attiva. |
+| POST | `/api/admin/events` | Admin | Crea un'edizione vuota oppure, con `copyConfiguration: true` e `copyFromEventId`, duplica categorie, articoli, variazioni, reparti, stampanti e profili stampa azzerando le giacenze. |
+| PUT | `/api/admin/events/:id/activate` | Admin | Attiva l'edizione selezionata e disattiva la precedente in una transazione. |
+| DELETE | `/api/admin/events/:id` | Admin | Elimina edizione non attiva, ordini e configurazione. Impedisce di eliminare la sagra attiva o l'ultima rimasta. |
 
 ### 4.2 Eventi WebSocket (Socket.io)
 
@@ -305,11 +318,17 @@ Metodo: CONTANTI
 
 ### CSV listino e configurazione stampanti
 
-Il listino si esporta/importa dal pannello Articoli in CSV UTF-8 con BOM. Le colonne sono `id_articolo,nome,prezzo,categoria,reparto,attivo,gestisci_giacenza,giacenza,variazioni_json`; categoria e reparto sono risolti per nome. L'ID aiuta ad aggiornare lo stesso articolo, mentre se non esiste si abbina per nome e categoria oppure si crea un nuovo articolo. Variazioni è un array JSON serializzato in una cella CSV.
+Il listino si esporta/importa dal pannello Articoli in CSV UTF-8 con BOM. Le colonne sono `id_articolo,nome,prezzo,categoria,reparto,attivo,gestisci_giacenza,giacenza,variazione_obbligatoria,variazioni_json`; categoria e reparto sono risolti per nome. L'ID aiuta ad aggiornare lo stesso articolo, mentre se non esiste si abbina per nome e categoria oppure si crea un nuovo articolo. `variazione_obbligatoria` è un booleano per articolo e vale falso se assente nei CSV precedenti; le variazioni sono un array JSON serializzato in una cella CSV. Non è possibile attivare l'obbligo senza almeno una variazione attiva.
 
 Categorie, reparti e stampanti hanno esportazioni CSV distinte. Per un ripristino completo si configurano prima le categorie, stampanti e reparti, quindi si importa il listino; l'import CSV attualmente è previsto per gli articoli.
 
-Le variazioni sono record in `product_variations`, esposti dall'API come oggetti con ID e nome. Le righe d'ordine salvano `variation_id`, che supporta le future statistiche per variazione. I dati iniziali si creano direttamente da `init.sql`, che reinizializza il database e inserisce i seed.
+### Isolamento sagre ed edizioni
+
+`events` rappresenta l'anagrafica delle sagre/edizioni e mantiene un solo record con `is_active=TRUE`. `printers`, `departments`, `categories` e `products` hanno `event_id`; vincoli univoci e FK composite impediscono di assegnare un articolo a categorie/reparti di un'altra edizione. `order_items.event_id` è vincolato sia all'ordine sia al prodotto/reparto della stessa edizione. Gli utenti restano condivisi. Il menu operatore e la creazione ordini usano sempre l'edizione attiva; la dashboard statistiche filtra una singola edizione.
+
+Le variazioni sono record in `product_variations`, esposti dall'API come oggetti con ID e nome; `products.variation_required` controlla se la scelta è obbligatoria per quello specifico articolo. Il menu operatore espone il flag e solo le variazioni attive. Il client apre il selettore prima dell'inserimento nel carrello e impedisce l'invio di righe obbligatorie senza variazione; `orderService` ripete la validazione lato server, verificando che la variazione appartenga all'articolo e sia attiva. Le righe d'ordine salvano `variation_id`, che supporta le statistiche per variazione. I dati iniziali si creano direttamente da `init.sql`, che reinizializza il database e inserisce i seed.
+
+La dashboard statistiche riceve dal report API le righe venduto separate per variazione. Il frontend le aggrega per articolo come visualizzazione predefinita; il flag **Mostra dettaglio variazioni** visualizza invece le righe separate. L'esportazione produce un file Excel `.xlsx` con i filtri correnti e due fogli: **Articoli**, con il totale coperti, una riga di totale articolo seguita dalle righe delle variazioni vendute, e **Operatori**, con numero ordini, coperti, lordo, sconti/omaggi, contanti, POS, totale incassato e non pagato. L'API `GET /api/admin/reports/summary` restituisce per operatore anche coperti e valore lordo.
 
 ## 5. Architettura Frontend (React Browser-First)
 

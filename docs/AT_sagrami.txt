@@ -296,8 +296,15 @@ POST	/api/orders	Operatore	Crea ordine, applica sconti, scala giacenze e accoda 
 GET	/api/orders/my	Operatore	Storico ordini dell'operatore loggato per l'evento attivo + totali cassa personale.
 POST	/api/orders/:id/reprint	Operatore	Ristampa le comande di un ordine marcandole come *** RISTAMPA ***.
 PATCH	/api/products/:id/stock	Admin	Rifornimento rapido giacenze durante la serata (+10, +20 porzioni).
-GET	/api/reports/summary	Admin	Calcola KPI, venduto per articolo e incassi. Query params: ?eventId=1&userIds=2,5,8&from=...&to=...
-POST	/api/reports/print	Admin	Formatta e invia alla stampante termica selezionata il report Totali Attuali o Chiusura Turno Operatore/i.
+GET	/api/admin/reports/meta	Admin	Restituisce serate, operatori e stampanti disponibili per filtri e report.
+GET	/api/admin/reports/summary	Admin	Calcola KPI, pagamenti, sconti, venduto per articolo/variazione, stock e riepilogo operatori; esclude ordini annullati.
+POST	/api/admin/reports/print	Admin	Invia alla stampante selezionata i report TOTALS o SHIFT usando gli stessi filtri della dashboard.
+GET	/api/admin/events	Admin	Elenca sagre/edizioni e indica quella attiva.
+POST	/api/admin/events	Admin	Crea un'edizione vuota oppure, con copyConfiguration e copyFromEventId, duplica menu, categorie, variazioni, reparti e stampanti azzerando le giacenze.
+PUT	/api/admin/events/:id/activate	Admin	Attiva l'edizione selezionata, disattivando la precedente.
+DELETE	/api/admin/events/:id	Admin	Elimina un'edizione non attiva con ordini e configurazione; impedisce di eliminare la sagra attiva o l'ultima.
+
+Ogni edizione mantiene separati menu, configurazione stampanti, giacenze, ordini e statistiche tramite event_id. Gli utenti e PIN sono condivisi. Il menu client e i nuovi ordini fanno sempre riferimento all'unica edizione attiva; solo un admin può attivarla.
 
 
 4.2 Eventi WebSocket (Socket.io)

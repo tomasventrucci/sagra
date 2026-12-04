@@ -12,6 +12,9 @@ async function createOrderTransaction(input, io) {
         if (eventRes.rowCount === 0)
             throw new Error('Nessuna serata attiva configurata.');
         const eventId = eventRes.rows[0].id;
+        const categorySettings = await client.query('SELECT restrict_to_assigned FROM user_category_settings WHERE event_id=$1 AND user_id=$2', [eventId, input.userId]);
+        const restrictCategories = Boolean(categorySettings.rows[0]?.restrict_to_assigned);
+        const allowedCategoryIds = restrictCategories ? new Set((await client.query('SELECT category_id FROM user_category_permissions WHERE event_id=$1 AND user_id=$2', [eventId, input.userId])).rows.map((row) => Number(row.category_id))) : null;
         // 2. Recupera nome operatore
         const userRes = await client.query('SELECT name FROM users WHERE id = $1', [input.userId]);
         const operatorName = userRes.rows[0]?.name || 'Operatore';
@@ -21,19 +24,23 @@ async function createOrderTransaction(input, io) {
         const processedItems = [];
         const updatedStocks = [];
         for (const item of input.items) {
-            const prodRes = await client.query(`SELECT p.id, p.name, p.price, p.track_stock, p.stock_qty, p.department_id,
+            const prodRes = await client.query(`SELECT p.id, p.name, p.price, p.track_stock, p.stock_qty, p.variation_required, p.department_id, p.category_id,
                 c.is_beverage, d.name AS dept_name, pr.printer_ip, pr.printer_port,
                 pr.codepage_byte, pr.enable_buzzer, d.print_covers
          FROM products p
          JOIN categories c ON p.category_id = c.id
          JOIN departments d ON p.department_id = d.id
          JOIN printers pr ON pr.id = d.printer_id
-         WHERE p.id = $1 FOR UPDATE OF p`, [item.productId]);
+         WHERE p.id = $1 AND p.event_id = $2 FOR UPDATE OF p`, [item.productId, eventId]);
             if (prodRes.rowCount === 0)
                 throw new Error(`Prodotto ID ${item.productId} non trovato.`);
             const prod = prodRes.rows[0];
+            if (allowedCategoryIds && !allowedCategoryIds.has(Number(prod.category_id)))
+                throw new Error(`Non sei abilitato alla categoria dell’articolo ${prod.name}.`);
             if (!Number.isInteger(item.quantity) || item.quantity < 1)
                 throw new Error(`Quantità non valida per: ${prod.name}`);
+            if (prod.variation_required && (item.variationId === undefined || item.variationId === null))
+                throw new Error(`Seleziona una variazione per: ${prod.name}.`);
             let variationId = null;
             let variationName = '';
             if (item.variationId !== undefined && item.variationId !== null) {
@@ -94,9 +101,9 @@ async function createOrderTransaction(input, io) {
         // 7. Inserimento Righe e Raggruppamento per Reparto
         const itemsByDept = new Map();
         for (const item of processedItems) {
-            await client.query(`INSERT INTO order_items (order_id, product_id, department_id, product_name, unit_price, quantity,
+            await client.query(`INSERT INTO order_items (event_id, order_id, product_id, department_id, product_name, unit_price, quantity,
           is_beverage, variation_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [orderId, item.id, item.department_id, item.name, item.price, item.quantity, item.is_beverage, item.variationId]);
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [eventId, orderId, item.id, item.department_id, item.name, item.price, item.quantity, item.is_beverage, item.variationId]);
             if (!itemsByDept.has(item.department_id))
                 itemsByDept.set(item.department_id, []);
             itemsByDept.get(item.department_id).push(item);

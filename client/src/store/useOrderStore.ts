@@ -3,6 +3,9 @@ import { persist } from 'zustand/middleware';
 
 export type UserRole = 'ADMIN' | 'OPERATOR' | 'KITCHEN';
 export type DiscountType = 'NONE' | 'FREE_DRINKS' | 'FREE_ALL' | 'PERCENTAGE';
+export type DisplayMode = 'PC' | 'MOBILE';
+
+const initialDisplayMode = (): DisplayMode => typeof window !== 'undefined' && window.matchMedia('(max-width: 900px)').matches ? 'MOBILE' : 'PC';
 
 export interface Product {
   id: number;
@@ -11,6 +14,7 @@ export interface Product {
   price: number;
   track_stock: boolean;
   stock_qty: number;
+  variation_required: boolean;
   is_beverage: boolean;
   variations: ProductVariation[];
 }
@@ -30,6 +34,8 @@ interface OrderState {
   operatorName: string;
   userRole: UserRole;
   sessionToken: string;
+  menuEventId: number | null;
+  displayMode: DisplayMode;
   tableNumber: string;
   customerName: string;
   covers: number;
@@ -45,12 +51,14 @@ interface OrderState {
   setTableInfo: (tableNumber: string, customerName: string, covers: number) => void;
   setDiscount: (type: DiscountType, percentage?: number, reason?: string) => void;
   setPaymentMethod: (method: 'CASH' | 'POS') => void;
-  addItem: (product: Product) => void;
+  addItem: (product: Product, variationId?: number | null, variationName?: string) => void;
   updateQty: (productId: number, variationId: number | null, delta: number) => void;
   moveOneToVariation: (productId: number, fromId: number | null, toId: number | null, toName: string) => void;
   clearOrder: () => void;
   getTotals: () => { gross: number; discount: number; net: number };
   syncProducts: (products: Product[]) => void;
+  setMenuEventId: (eventId: number) => void;
+  setDisplayMode: (mode: DisplayMode) => void;
 }
 
 export const useOrderStore = create<OrderState>()(
@@ -69,6 +77,8 @@ export const useOrderStore = create<OrderState>()(
       isAuthenticated: false,
       userRole: 'OPERATOR',
       sessionToken: '',
+      menuEventId: null,
+      displayMode: initialDisplayMode(),
 
       loginUser: (userId, operatorName, userRole, sessionToken) =>
         set({
@@ -104,11 +114,12 @@ export const useOrderStore = create<OrderState>()(
 
       setPaymentMethod: (paymentMethod) => set({ paymentMethod }),
 
-      addItem: (product) =>
+      addItem: (product, variationId = null, variationName = '') =>
         set((state) => {
+          if (product.variation_required && variationId === null) return state;
           const totalQty = state.items.filter((i) => i.product.id === product.id).reduce((sum, i) => sum + i.quantity, 0);
           if (product.track_stock && totalQty >= product.stock_qty) return state;
-          const existing = state.items.find((i) => i.product.id === product.id && i.variationId == null);
+          const existing = state.items.find((i) => i.product.id === product.id && i.variationId === variationId);
           if (existing) {
             return {
               items: state.items.map((i) =>
@@ -117,7 +128,7 @@ export const useOrderStore = create<OrderState>()(
             };
           }
           if (product.track_stock && product.stock_qty <= 0) return state;
-          return { items: [...state.items, { product, quantity: 1, variationId: null, variationName: '' }] };
+          return { items: [...state.items, { product, quantity: 1, variationId, variationName }] };
         }),
 
       updateQty: (productId, variationId, delta) =>
@@ -161,7 +172,7 @@ export const useOrderStore = create<OrderState>()(
 
       syncProducts: (products) =>
         set((state) => ({
-          items: state.items.map((item) => {
+          items: state.items.filter((item) => products.some((product) => product.id === item.product.id)).map((item) => {
             const latest = products.find((product) => product.id === item.product.id);
             if (!latest) return item;
             const matchedVariation = item.variationName ? latest.variations.find((variation) => variation.name === item.variationName) : undefined;
@@ -172,6 +183,9 @@ export const useOrderStore = create<OrderState>()(
             };
           }),
         })),
+
+      setMenuEventId: (menuEventId) => set({ menuEventId }),
+      setDisplayMode: (displayMode) => set({ displayMode }),
 
       getTotals: () => {
         const { items, discountType, discountPercentage } = get();

@@ -1,11 +1,14 @@
 import { useState } from 'react';
-import { Trash2, Percent } from 'lucide-react';
+import { Trash2, Percent, ChevronDown, X } from 'lucide-react';
 import { useOrderStore, type DiscountType } from '../store/useOrderStore';
 
 
 interface Props {
   onOrderSuccess: (msg: string) => void;
   onOrderError: (msg: string) => void;
+  mobileLayout?: boolean;
+  isOpen?: boolean;
+  onClose?: () => void;
 }
 
 const DISCOUNT_OPTIONS: { type: DiscountType; label: string }[] = [
@@ -15,8 +18,9 @@ const DISCOUNT_OPTIONS: { type: DiscountType; label: string }[] = [
   { type: 'PERCENTAGE', label: 'Sconto %' },
 ];
 
-export function CartSidebar({ onOrderSuccess, onOrderError }: Props) {
+export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false, isOpen = true, onClose }: Props) {
   const [loading, setLoading] = useState(false);
+  const [discountOpen, setDiscountOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<{ productId: number; variationId: number | null; variationName: string } | null>(null);
   const store = useOrderStore();
   const totals = store.getTotals();
@@ -30,12 +34,16 @@ export function CartSidebar({ onOrderSuccess, onOrderError }: Props) {
       onOrderError('Il carrello è vuoto.');
       return;
     }
+    if (store.items.some((item) => item.product.variation_required && item.variationId === null)) {
+      onOrderError('Seleziona una variazione per tutti gli articoli che la richiedono.');
+      return;
+    }
 
     setLoading(true);
     try {
       const res = await fetch('/api/orders', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${store.sessionToken}` },
         body: JSON.stringify({
           userId: store.userId,
           tableNumber: store.tableNumber.trim(),
@@ -57,6 +65,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError }: Props) {
       if (!res.ok) throw new Error(data.error || 'Errore invio ordine');
 
       store.clearOrder();
+      onClose?.();
       onOrderSuccess(`Ordine #${data.dailyNumber} inviato in stampa!`);
     } catch (err: any) {
       onOrderError(err.message);
@@ -65,11 +74,19 @@ export function CartSidebar({ onOrderSuccess, onOrderError }: Props) {
     }
   };
 
+  if (mobileLayout && !isOpen) return null;
+
+  const discountLabel = DISCOUNT_OPTIONS.find((option) => option.type === store.discountType)?.label ?? 'Nessuno';
+
   return (
-    <div className="lg:col-span-5 bg-white rounded-xl shadow-sm p-3 flex flex-col justify-between">
+    <>
+    {mobileLayout && <button type="button" aria-label="Chiudi carrello" onClick={onClose} className="fixed inset-0 z-40 bg-slate-950/50"/>}
+    <div className={mobileLayout ? 'fixed inset-x-0 bottom-0 z-50 max-h-[88dvh] overflow-y-auto rounded-t-2xl bg-white p-3 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl' : 'lg:col-span-5 bg-white rounded-xl shadow-sm p-3 flex flex-col justify-between'}>
       <div>
         <div className="flex items-center justify-between border-b pb-2 mb-2">
           <h2 className="font-bold text-base">Riepilogo Comanda</h2>
+          <div className="flex items-center gap-3">
+          {mobileLayout && <button type="button" onClick={onClose} aria-label="Chiudi carrello" className="rounded-lg p-2 text-slate-600 hover:bg-slate-100"><X size={20}/></button>}
           {store.items.length > 0 && (
             <button
               onClick={() => { store.clearOrder(); setEditingItem(null); }}
@@ -78,6 +95,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError }: Props) {
               <Trash2 size={14} /> Svuota
             </button>
           )}
+          </div>
         </div>
 
         {store.items.length === 0 ? (
@@ -120,9 +138,8 @@ export function CartSidebar({ onOrderSuccess, onOrderError }: Props) {
 
       <div className="border-t pt-3 mt-3 space-y-3">
         <div>
-          <span className="text-xs font-bold text-slate-500 uppercase flex items-center gap-1 mb-1.5">
-            <Percent size={14} /> Sconti e Omaggi
-          </span>
+          {mobileLayout ? <button type="button" aria-expanded={discountOpen} onClick={() => setDiscountOpen((open) => !open)} className="flex w-full items-center justify-between rounded-xl bg-slate-50 px-3 py-3 text-left text-sm font-bold text-slate-700"><span className="flex items-center gap-2"><Percent size={16}/> Sconti e omaggi{store.discountType !== 'NONE' ? ` · ${discountLabel}` : ''}</span><ChevronDown size={18} className={`transition-transform ${discountOpen ? 'rotate-180' : ''}`}/></button> : <span className="text-xs font-bold text-slate-500 uppercase flex items-center gap-1 mb-1.5"><Percent size={14} /> Sconti e Omaggi</span>}
+          {(!mobileLayout || discountOpen) && <>
           <div className="grid grid-cols-2 gap-1.5">
             {DISCOUNT_OPTIONS.map((opt) => (
               <button
@@ -162,6 +179,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError }: Props) {
               ))}
             </div>
           )}
+          </>}
         </div>
 
         <div className="bg-slate-100 p-3 rounded-lg space-y-1 text-sm">
@@ -219,13 +237,17 @@ export function CartSidebar({ onOrderSuccess, onOrderError }: Props) {
         const item = store.items.find((line) => line.product.id === editingItem.productId && line.variationId === editingItem.variationId);
         if (!item) return null;
         const variations = item.product.variations ?? [];
+        const variationOptions = [
+          ...(item.product.variation_required ? [] : [{ label: 'Senza variazione', id: null as number | null, name: '' }]),
+          ...variations.map((value) => ({ label: value.name, id: value.id, name: value.name })),
+        ];
         return (
-          <div className="fixed inset-0 z-50 bg-slate-950/50 p-4 flex items-center justify-center" onClick={() => setEditingItem(null)}>
+          <div className="fixed inset-0 z-[60] bg-slate-950/50 p-4 flex items-center justify-center" onClick={() => setEditingItem(null)}>
             <section role="dialog" aria-modal="true" aria-labelledby="variation-dialog-title" onClick={(event) => event.stopPropagation()} className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl">
               <h3 id="variation-dialog-title" className="text-lg font-extrabold">Variazione · {item.product.name}</h3>
               <p className="mt-1 text-sm text-slate-500">Scegli una variazione per una porzione. Le quantità restanti rimangono su questa riga.</p>
               {variations.length ? <div className="mt-4 grid grid-cols-1 gap-2">
-                {[{ label: 'Senza variazione', id: null as number | null, name: '' }, ...variations.map((value) => ({ label: value.name, id: value.id, name: value.name }))].map((option) => (
+                {variationOptions.map((option) => (
                   <button key={option.id ?? 'none'} type="button" disabled={option.id === editingItem.variationId} onClick={() => {
                     store.moveOneToVariation(item.product.id, editingItem.variationId, option.id, option.name);
                     setEditingItem(null);
@@ -240,5 +262,6 @@ export function CartSidebar({ onOrderSuccess, onOrderError }: Props) {
         );
       })()}
     </div>
+    </>
   );
 }

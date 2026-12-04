@@ -11,6 +11,7 @@ const dotenv_1 = __importDefault(require("dotenv"));
 const crypto_1 = require("crypto");
 const db_1 = require("./db");
 const orderService_1 = require("./services/orderService");
+const customPrinter_1 = require("./services/customPrinter");
 dotenv_1.default.config();
 const sessions = new Map();
 const app = (0, express_1.default)();
@@ -61,6 +62,10 @@ const revokeUserSessions = (userId) => {
             sessions.delete(token);
     }
 };
+const requestSession = (req) => {
+    const token = req.header('authorization')?.replace(/^Bearer\s+/i, '');
+    return token ? sessions.get(token) : undefined;
+};
 const validDepartment = (body) => {
     return typeof body.name === 'string' && body.name.trim().length > 0 && body.name.trim().length <= 50 &&
         Number.isInteger(Number(body.printer_id)) && Number(body.printer_id) > 0 && typeof body.print_covers === 'boolean';
@@ -71,7 +76,18 @@ const validPrinter = (body) => {
         octets.length === 4 && octets.every((octet) => /^\d{1,3}$/.test(octet) && Number(octet) <= 255) &&
         Number.isInteger(Number(body.printer_port)) && Number(body.printer_port) >= 1 && Number(body.printer_port) <= 65535 &&
         Number.isInteger(Number(body.codepage_byte ?? 19)) && Number(body.codepage_byte ?? 19) >= 0 && Number(body.codepage_byte ?? 19) <= 255 &&
+        Number.isInteger(Number(body.profile_id)) && Number(body.profile_id) > 0 &&
         typeof body.enable_buzzer === 'boolean' && (body.is_active === undefined || typeof body.is_active === 'boolean');
+};
+const validPrintProfile = (body) => typeof body.name === 'string' && body.name.trim().length > 0 && body.name.trim().length <= 50 &&
+    typeof body.header_text === 'string' && body.header_text.length <= 1000 &&
+    typeof body.footer_text === 'string' && body.footer_text.length <= 1000;
+const validCategory = (body) => typeof body.name === 'string' && body.name.trim().length > 0 && body.name.trim().length <= 50 &&
+    typeof body.color_hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color_hex) &&
+    Number.isInteger(Number(body.sort_order)) && Number(body.sort_order) >= 0 && typeof body.is_beverage === 'boolean';
+const requestEventId = (req) => {
+    const eventId = Number(req.query.eventId);
+    return Number.isInteger(eventId) && eventId > 0 ? eventId : null;
 };
 const validUser = (body, requirePin) => typeof body.name === 'string' && body.name.trim().length > 0 && body.name.trim().length <= 80 &&
     (!requirePin && (body.pinCode === undefined || body.pinCode === '') || (typeof body.pinCode === 'string' && /^\d{4}$/.test(body.pinCode))) &&
@@ -81,6 +97,7 @@ const validProduct = (body) => {
     const price = Number(body.price);
     const stockQty = Number(body.stock_qty ?? 0);
     const variations = body.variations;
+    const variationRequired = body.variation_required === true;
     const validVariations = Array.isArray(variations) && variations.length <= 30 &&
         variations.every((variation) => variation && typeof variation === 'object' &&
             (variation.id === undefined || (Number.isInteger(variation.id) && variation.id > 0)) &&
@@ -93,7 +110,8 @@ const validProduct = (body) => {
         Number.isInteger(Number(body.department_id)) && Number(body.department_id) > 0 &&
         Number.isFinite(price) && price >= 0 && price <= 99999999.99 &&
         Number.isInteger(stockQty) && stockQty >= 0 &&
-        typeof body.track_stock === 'boolean' &&
+        typeof body.track_stock === 'boolean' && typeof body.variation_required === 'boolean' &&
+        (!variationRequired || (Array.isArray(variations) && variations.some((variation) => variation.is_active))) &&
         (body.is_active === undefined || typeof body.is_active === 'boolean') && validVariations;
 };
 async function saveProductVariations(client, productId, variations) {
@@ -130,25 +148,284 @@ async function saveProductVariations(client, productId, variations) {
     await client.query('UPDATE product_variations SET is_active = FALSE WHERE product_id = $1 AND NOT (id = ANY($2::integer[]))', [productId, retainedIds]);
 }
 // Vista completa di configurazione: include anche articoli nascosti.
-app.get('/api/admin/menu', requireAdmin, async (_req, res) => {
+app.get('/api/admin/menu', requireAdmin, async (req, res) => {
+    const eventId = Number(req.query.eventId);
+    if (!Number.isInteger(eventId) || eventId <= 0) {
+        res.status(400).json({ error: 'Seleziona una sagra da gestire.' });
+        return;
+    }
     try {
         const [categories, departments, products, printers] = await Promise.all([
-            db_1.pool.query('SELECT id, name, color_hex, sort_order, is_beverage FROM categories ORDER BY sort_order, name'),
+            db_1.pool.query('SELECT id, name, color_hex, sort_order, is_beverage FROM categories WHERE event_id=$1 ORDER BY sort_order, name', [eventId]),
             db_1.pool.query(`SELECT d.id, d.name, d.printer_id, p.name AS printer_name, p.printer_ip, p.printer_port,
                          p.codepage_byte, p.enable_buzzer, d.print_covers, d.is_active
-                  FROM departments d JOIN printers p ON p.id=d.printer_id ORDER BY d.name`),
-            db_1.pool.query(`SELECT p.id, p.category_id, p.department_id, p.name, p.price, p.track_stock, p.stock_qty,
+                  FROM departments d JOIN printers p ON p.id=d.printer_id WHERE d.event_id=$1 ORDER BY d.name`, [eventId]),
+            db_1.pool.query(`SELECT p.id, p.category_id, p.department_id, p.name, p.price, p.track_stock, p.stock_qty, p.variation_required,
                          p.sort_order, p.is_active,
                          COALESCE(json_agg(json_build_object('id', v.id, 'name', v.name, 'is_active', v.is_active)
                            ORDER BY v.sort_order, v.id) FILTER (WHERE v.id IS NOT NULL), '[]'::json) AS variations
                   FROM products p LEFT JOIN product_variations v ON v.product_id = p.id
-                  GROUP BY p.id ORDER BY p.sort_order, p.name`),
-            db_1.pool.query('SELECT id, name, printer_ip, printer_port, codepage_byte, enable_buzzer, is_active FROM printers ORDER BY name'),
+                  WHERE p.event_id=$1 GROUP BY p.id ORDER BY p.sort_order, p.name`, [eventId]),
+            db_1.pool.query('SELECT id, name, printer_ip, printer_port, codepage_byte, enable_buzzer, is_active FROM printers WHERE event_id=$1 ORDER BY name', [eventId]),
         ]);
         res.json({ categories: categories.rows, departments: departments.rows, products: products.rows, printers: printers.rows });
     }
     catch (err) {
         res.status(500).json({ error: err.message });
+    }
+});
+app.get('/api/admin/events', requireAdmin, async (_req, res) => {
+    try {
+        const result = await db_1.pool.query(`SELECT e.id, e.name, e.is_active, e.opened_at, e.closed_at,
+      (SELECT COUNT(*)::integer FROM products p WHERE p.event_id=e.id) AS product_count
+      FROM events e ORDER BY e.opened_at DESC, e.id DESC`);
+        res.json(result.rows);
+    }
+    catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+app.post('/api/admin/categories', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    if (!eventId || !validCategory(req.body)) {
+        res.status(400).json({ error: 'Controlla sagra, nome, colore, ordinamento e tipo categoria.' });
+        return;
+    }
+    const { name, color_hex, sort_order, is_beverage } = req.body;
+    try {
+        const result = await db_1.pool.query('INSERT INTO categories (event_id,name,color_hex,sort_order,is_beverage) VALUES ($1,$2,$3,$4,$5) RETURNING id,event_id,name,color_hex,sort_order,is_beverage', [eventId, name.trim(), color_hex, Number(sort_order), is_beverage]);
+        io.emit('menu:updated');
+        res.status(201).json(result.rows[0]);
+    }
+    catch (err) {
+        res.status(400).json({ error: err.code === '23505' ? 'Esiste già una categoria con questo nome in questa sagra.' : err.message });
+    }
+});
+app.put('/api/admin/categories/:id', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    const categoryId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
+    if (!eventId || !Number.isInteger(categoryId) || categoryId <= 0 || !validCategory(req.body)) {
+        res.status(400).json({ error: 'Controlla i dati della categoria.' });
+        return;
+    }
+    const { name, color_hex, sort_order, is_beverage } = req.body;
+    try {
+        const result = await db_1.pool.query(`UPDATE categories SET name=$1,color_hex=$2,sort_order=$3,is_beverage=$4 WHERE id=$5 AND event_id=$6
+      RETURNING id,event_id,name,color_hex,sort_order,is_beverage`, [name.trim(), color_hex, Number(sort_order), is_beverage, categoryId, eventId]);
+        if (!result.rowCount) {
+            res.status(404).json({ error: 'Categoria non trovata in questa sagra.' });
+            return;
+        }
+        io.emit('menu:updated');
+        res.json(result.rows[0]);
+    }
+    catch (err) {
+        res.status(400).json({ error: err.code === '23505' ? 'Esiste già una categoria con questo nome in questa sagra.' : err.message });
+    }
+});
+app.delete('/api/admin/categories/:id', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    const categoryId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
+    if (!eventId || !Number.isInteger(categoryId) || categoryId <= 0) {
+        res.status(400).json({ error: 'Categoria o sagra non valida.' });
+        return;
+    }
+    try {
+        const used = await db_1.pool.query('SELECT COUNT(*)::integer AS count FROM products WHERE event_id=$1 AND category_id=$2', [eventId, categoryId]);
+        if (used.rows[0].count) {
+            res.status(409).json({ error: 'La categoria contiene articoli. Sposta o elimina prima gli articoli associati.' });
+            return;
+        }
+        const result = await db_1.pool.query('DELETE FROM categories WHERE id=$1 AND event_id=$2 RETURNING id', [categoryId, eventId]);
+        if (!result.rowCount) {
+            res.status(404).json({ error: 'Categoria non trovata.' });
+            return;
+        }
+        io.emit('menu:updated');
+        res.status(204).send();
+    }
+    catch (err) {
+        if (err.code === '23503') {
+            res.status(409).json({ error: 'La categoria è ancora utilizzata e non può essere eliminata.' });
+            return;
+        }
+        res.status(400).json({ error: err.message });
+    }
+});
+app.post('/api/admin/events', requireAdmin, async (req, res) => {
+    const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+    const copyConfiguration = req.body.copyConfiguration === true;
+    const sourceId = Number(req.body.copyFromEventId);
+    if (!name || name.length > 100 || (req.body.copyConfiguration !== undefined && typeof req.body.copyConfiguration !== 'boolean') || (copyConfiguration && (!Number.isInteger(sourceId) || sourceId <= 0))) {
+        res.status(400).json({ error: 'Indica un nome valido e, se scegli di copiare, una sagra sorgente.' });
+        return;
+    }
+    const client = await db_1.pool.connect();
+    try {
+        await client.query('BEGIN');
+        if (copyConfiguration) {
+            const source = await client.query('SELECT id FROM events WHERE id=$1', [sourceId]);
+            if (!source.rowCount)
+                throw new Error('Sagra di origine non trovata.');
+        }
+        const created = await client.query('INSERT INTO events (name, is_active) VALUES ($1,FALSE) RETURNING id, name, is_active, opened_at, closed_at', [name]);
+        const newId = Number(created.rows[0].id);
+        const copied = { printers: 0, departments: 0, categories: 0, products: 0, printProfiles: 0 };
+        if (copyConfiguration) {
+            const sourceProfiles = await client.query('SELECT id,name,header_text,footer_text FROM print_profiles WHERE event_id=$1 ORDER BY id', [sourceId]);
+            copied.printProfiles = sourceProfiles.rowCount ?? 0;
+            const profileMap = new Map();
+            for (const profile of sourceProfiles.rows) {
+                const copy = await client.query('INSERT INTO print_profiles (event_id,name,header_text,footer_text) VALUES ($1,$2,$3,$4) RETURNING id', [newId, profile.name, profile.header_text, profile.footer_text]);
+                profileMap.set(Number(profile.id), Number(copy.rows[0].id));
+            }
+            const printerMap = new Map();
+            const oldPrinters = await client.query('SELECT * FROM printers WHERE event_id=$1 ORDER BY id', [sourceId]);
+            copied.printers = oldPrinters.rowCount ?? 0;
+            for (const printer of oldPrinters.rows) {
+                const copy = await client.query(`INSERT INTO printers (event_id,name,printer_ip,printer_port,codepage_byte,enable_buzzer,profile_id,is_active)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, [newId, printer.name, printer.printer_ip, printer.printer_port, printer.codepage_byte, printer.enable_buzzer, profileMap.get(Number(printer.profile_id)), printer.is_active]);
+                printerMap.set(Number(printer.id), Number(copy.rows[0].id));
+            }
+            const departmentMap = new Map();
+            const oldDepartments = await client.query('SELECT * FROM departments WHERE event_id=$1 ORDER BY id', [sourceId]);
+            copied.departments = oldDepartments.rowCount ?? 0;
+            for (const department of oldDepartments.rows) {
+                const copy = await client.query(`INSERT INTO departments (event_id,name,printer_id,print_covers,is_active)
+        VALUES ($1,$2,$3,$4,$5) RETURNING id`, [newId, department.name, printerMap.get(Number(department.printer_id)), department.print_covers, department.is_active]);
+                departmentMap.set(Number(department.id), Number(copy.rows[0].id));
+            }
+            const categoryMap = new Map();
+            const oldCategories = await client.query('SELECT * FROM categories WHERE event_id=$1 ORDER BY sort_order,id', [sourceId]);
+            copied.categories = oldCategories.rowCount ?? 0;
+            for (const category of oldCategories.rows) {
+                const copy = await client.query(`INSERT INTO categories (event_id,name,color_hex,sort_order,is_beverage)
+        VALUES ($1,$2,$3,$4,$5) RETURNING id`, [newId, category.name, category.color_hex, category.sort_order, category.is_beverage]);
+                categoryMap.set(Number(category.id), Number(copy.rows[0].id));
+            }
+            const oldProducts = await client.query('SELECT * FROM products WHERE event_id=$1 ORDER BY sort_order,id', [sourceId]);
+            copied.products = oldProducts.rowCount ?? 0;
+            for (const product of oldProducts.rows) {
+                const copy = await client.query(`INSERT INTO products (event_id,category_id,department_id,name,price,track_stock,stock_qty,variation_required,sort_order,is_active)
+        VALUES ($1,$2,$3,$4,$5,$6,0,$7,$8,$9) RETURNING id`, [newId, categoryMap.get(Number(product.category_id)), departmentMap.get(Number(product.department_id)), product.name, product.price, product.track_stock, product.variation_required, product.sort_order, product.is_active]);
+                const variations = await client.query('SELECT name,sort_order,is_active FROM product_variations WHERE product_id=$1 ORDER BY sort_order,id', [product.id]);
+                for (const variation of variations.rows)
+                    await client.query('INSERT INTO product_variations (product_id,name,sort_order,is_active) VALUES ($1,$2,$3,$4)', [copy.rows[0].id, variation.name, variation.sort_order, variation.is_active]);
+            }
+        }
+        const profileCount = await client.query('SELECT COUNT(*)::integer AS count FROM print_profiles WHERE event_id=$1', [newId]);
+        if (!profileCount.rows[0].count)
+            await client.query(`INSERT INTO print_profiles (event_id,name) VALUES ($1,'Interno'),($1,'Esterno')`, [newId]);
+        await client.query('COMMIT');
+        io.emit('sagra:created', created.rows[0]);
+        res.status(201).json({ ...created.rows[0], copied: copyConfiguration ? copied : null });
+    }
+    catch (err) {
+        await client.query('ROLLBACK');
+        res.status(400).json({ error: err.code === '23505' ? 'Esiste già una sagra con questo nome.' : err.message });
+    }
+    finally {
+        client.release();
+    }
+});
+app.put('/api/admin/events/:id', requireAdmin, async (req, res) => {
+    const eventId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
+    const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+    if (!Number.isInteger(eventId) || eventId <= 0 || !name || name.length > 100) {
+        res.status(400).json({ error: 'Inserisci un nome valido (massimo 100 caratteri).' });
+        return;
+    }
+    try {
+        const result = await db_1.pool.query('UPDATE events SET name=$1 WHERE id=$2 RETURNING id,name,is_active,opened_at,closed_at', [name, eventId]);
+        if (!result.rowCount) {
+            res.status(404).json({ error: 'Sagra non trovata.' });
+            return;
+        }
+        io.emit('menu:updated');
+        io.emit('sagra:renamed', result.rows[0]);
+        res.json(result.rows[0]);
+    }
+    catch (err) {
+        res.status(400).json({ error: err.code === '23505' ? 'Esiste già una sagra con questo nome.' : err.message });
+    }
+});
+app.put('/api/admin/events/:id/activate', requireAdmin, async (req, res) => {
+    const eventId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
+    if (!Number.isInteger(eventId) || eventId <= 0) {
+        res.status(400).json({ error: 'Identificativo sagra non valido.' });
+        return;
+    }
+    const client = await db_1.pool.connect();
+    try {
+        await client.query('BEGIN');
+        const target = await client.query('SELECT id FROM events WHERE id=$1 FOR UPDATE', [eventId]);
+        if (!target.rowCount) {
+            await client.query('ROLLBACK');
+            res.status(404).json({ error: 'Sagra non trovata.' });
+            return;
+        }
+        await client.query('UPDATE events SET is_active=FALSE, closed_at=NOW() WHERE is_active=TRUE AND id<>$1', [eventId]);
+        const result = await client.query('UPDATE events SET is_active=TRUE, opened_at=NOW(), closed_at=NULL WHERE id=$1 RETURNING id,name,is_active,opened_at,closed_at', [eventId]);
+        await client.query('COMMIT');
+        io.emit('sagra:activated', result.rows[0]);
+        io.emit('menu:updated');
+        res.json(result.rows[0]);
+    }
+    catch (err) {
+        await client.query('ROLLBACK');
+        res.status(400).json({ error: err.message });
+    }
+    finally {
+        client.release();
+    }
+});
+app.delete('/api/admin/events/:id', requireAdmin, async (req, res) => {
+    const eventId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
+    if (!Number.isInteger(eventId) || eventId <= 0) {
+        res.status(400).json({ error: 'Identificativo sagra non valido.' });
+        return;
+    }
+    const client = await db_1.pool.connect();
+    try {
+        await client.query('BEGIN');
+        const target = await client.query('SELECT id,name,is_active FROM events WHERE id=$1 FOR UPDATE', [eventId]);
+        if (!target.rowCount) {
+            await client.query('ROLLBACK');
+            res.status(404).json({ error: 'Sagra non trovata.' });
+            return;
+        }
+        if (target.rows[0].is_active) {
+            await client.query('ROLLBACK');
+            res.status(409).json({ error: 'Non puoi eliminare la sagra attiva. Attiva prima un’altra edizione.' });
+            return;
+        }
+        const remaining = await client.query('SELECT COUNT(*)::integer AS count FROM events WHERE id<>$1', [eventId]);
+        if (remaining.rows[0].count < 1) {
+            await client.query('ROLLBACK');
+            res.status(409).json({ error: 'Non puoi eliminare l’unica sagra rimasta.' });
+            return;
+        }
+        await client.query(`DELETE FROM print_jobs WHERE order_id IN (SELECT id FROM orders WHERE event_id=$1)
+      OR department_id IN (SELECT id FROM departments WHERE event_id=$1)`, [eventId]);
+        await client.query('DELETE FROM order_items WHERE event_id=$1', [eventId]);
+        await client.query('DELETE FROM orders WHERE event_id=$1', [eventId]);
+        await client.query('DELETE FROM product_variations WHERE product_id IN (SELECT id FROM products WHERE event_id=$1)', [eventId]);
+        await client.query('DELETE FROM products WHERE event_id=$1', [eventId]);
+        await client.query('DELETE FROM departments WHERE event_id=$1', [eventId]);
+        await client.query('DELETE FROM printers WHERE event_id=$1', [eventId]);
+        await client.query('DELETE FROM categories WHERE event_id=$1', [eventId]);
+        await client.query('DELETE FROM events WHERE id=$1', [eventId]);
+        await client.query('COMMIT');
+        io.emit('menu:updated');
+        io.emit('sagra:deleted', { id: eventId });
+        res.json({ deletedId: eventId });
+    }
+    catch (err) {
+        await client.query('ROLLBACK');
+        res.status(400).json({ error: err.message });
+    }
+    finally {
+        client.release();
     }
 });
 app.get('/api/admin/users', requireAdmin, async (_req, res) => {
@@ -241,9 +518,89 @@ app.delete('/api/admin/users/:id', requireAdmin, async (req, res) => {
         res.status(400).json({ error: err.message });
     }
 });
-app.get('/api/admin/printers', requireAdmin, async (_req, res) => {
+app.get('/api/admin/users/:id/categories', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    const userId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
+    if (!eventId || !Number.isInteger(userId) || userId <= 0) {
+        res.status(400).json({ error: 'Utente o sagra non valido.' });
+        return;
+    }
     try {
-        const result = await db_1.pool.query('SELECT id, name, printer_ip, printer_port, codepage_byte, enable_buzzer, is_active FROM printers ORDER BY name');
+        const user = await db_1.pool.query('SELECT id,role FROM users WHERE id=$1', [userId]);
+        if (!user.rowCount) {
+            res.status(404).json({ error: 'Utente non trovato.' });
+            return;
+        }
+        const settings = await db_1.pool.query('SELECT restrict_to_assigned FROM user_category_settings WHERE event_id=$1 AND user_id=$2', [eventId, userId]);
+        const restricted = user.rows[0].role !== 'ADMIN' && Boolean(settings.rows[0]?.restrict_to_assigned);
+        const result = await db_1.pool.query(`SELECT c.id,c.name,
+      ($3::boolean = FALSE OR EXISTS (SELECT 1 FROM user_category_permissions p WHERE p.event_id=$1 AND p.user_id=$2 AND p.category_id=c.id)) AS is_enabled
+      FROM categories c WHERE c.event_id=$1 ORDER BY c.sort_order,c.name`, [eventId, userId, restricted]);
+        res.json({ restricted, categories: result.rows });
+    }
+    catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+app.put('/api/admin/users/:id/categories', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    const userId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
+    const { restricted, enabledCategoryIds } = req.body;
+    if (!eventId || !Number.isInteger(userId) || userId <= 0 || typeof restricted !== 'boolean' || !Array.isArray(enabledCategoryIds) || enabledCategoryIds.some((id) => !Number.isInteger(id) || Number(id) <= 0) || new Set(enabledCategoryIds).size !== enabledCategoryIds.length) {
+        res.status(400).json({ error: 'Controlla le categorie abilitate per l’utente.' });
+        return;
+    }
+    const client = await db_1.pool.connect();
+    try {
+        await client.query('BEGIN');
+        const user = await client.query('SELECT role FROM users WHERE id=$1 FOR UPDATE', [userId]);
+        if (!user.rowCount) {
+            await client.query('ROLLBACK');
+            res.status(404).json({ error: 'Utente non trovato.' });
+            return;
+        }
+        if (user.rows[0].role === 'ADMIN') {
+            await client.query('ROLLBACK');
+            res.status(400).json({ error: 'Gli amministratori non hanno restrizioni sulle categorie.' });
+            return;
+        }
+        const categories = await client.query('SELECT id FROM categories WHERE event_id=$1 AND id=ANY($2::integer[])', [eventId, enabledCategoryIds]);
+        if ((categories.rowCount ?? 0) !== enabledCategoryIds.length) {
+            await client.query('ROLLBACK');
+            res.status(400).json({ error: 'Una o più categorie non appartengono alla sagra selezionata.' });
+            return;
+        }
+        if (!restricted) {
+            await client.query('DELETE FROM user_category_settings WHERE event_id=$1 AND user_id=$2', [eventId, userId]);
+        }
+        else {
+            await client.query(`INSERT INTO user_category_settings (event_id,user_id,restrict_to_assigned) VALUES ($1,$2,TRUE)
+        ON CONFLICT (event_id,user_id) DO UPDATE SET restrict_to_assigned=TRUE`, [eventId, userId]);
+            await client.query('DELETE FROM user_category_permissions WHERE event_id=$1 AND user_id=$2', [eventId, userId]);
+            for (const categoryId of enabledCategoryIds)
+                await client.query('INSERT INTO user_category_permissions (event_id,user_id,category_id) VALUES ($1,$2,$3)', [eventId, userId, categoryId]);
+        }
+        await client.query('COMMIT');
+        io.emit('menu:updated');
+        res.json({ ok: true });
+    }
+    catch (err) {
+        await client.query('ROLLBACK');
+        res.status(400).json({ error: err.message });
+    }
+    finally {
+        client.release();
+    }
+});
+app.get('/api/admin/printers', requireAdmin, async (_req, res) => {
+    const eventId = requestEventId(_req);
+    if (!eventId) {
+        res.status(400).json({ error: 'Seleziona una sagra da gestire.' });
+        return;
+    }
+    try {
+        const result = await db_1.pool.query(`SELECT p.id,p.name,p.printer_ip,p.printer_port,p.codepage_byte,p.enable_buzzer,p.is_active,p.profile_id,pr.name AS profile_name
+    FROM printers p JOIN print_profiles pr ON pr.id=p.profile_id AND pr.event_id=p.event_id WHERE p.event_id=$1 ORDER BY p.name`, [eventId]);
         res.json(result.rows);
     }
     catch (err) {
@@ -251,13 +608,23 @@ app.get('/api/admin/printers', requireAdmin, async (_req, res) => {
     }
 });
 app.post('/api/admin/printers', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    if (!eventId) {
+        res.status(400).json({ error: 'Seleziona una sagra da gestire.' });
+        return;
+    }
     if (!validPrinter(req.body)) {
         res.status(400).json({ error: 'Controlla nome, IP, porta e parametri della stampante.' });
         return;
     }
-    const { name, printer_ip, printer_port, codepage_byte, enable_buzzer } = req.body;
+    const { name, printer_ip, printer_port, codepage_byte, enable_buzzer, profile_id } = req.body;
     try {
-        const result = await db_1.pool.query('INSERT INTO printers (name, printer_ip, printer_port, codepage_byte, enable_buzzer) VALUES ($1,$2,$3,$4,$5) RETURNING *', [name.trim(), printer_ip, Number(printer_port), Number(codepage_byte ?? 19), enable_buzzer]);
+        const profile = await db_1.pool.query('SELECT id FROM print_profiles WHERE id=$1 AND event_id=$2', [Number(profile_id), eventId]);
+        if (!profile.rowCount) {
+            res.status(400).json({ error: 'Seleziona un profilo di stampa appartenente a questa sagra.' });
+            return;
+        }
+        const result = await db_1.pool.query('INSERT INTO printers (event_id,name,printer_ip,printer_port,codepage_byte,enable_buzzer,profile_id) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *', [eventId, name.trim(), printer_ip, Number(printer_port), Number(codepage_byte ?? 19), enable_buzzer, Number(profile_id)]);
         io.emit('menu:updated');
         res.status(201).json(result.rows[0]);
     }
@@ -266,21 +633,31 @@ app.post('/api/admin/printers', requireAdmin, async (req, res) => {
     }
 });
 app.put('/api/admin/printers/:id', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    if (!eventId) {
+        res.status(400).json({ error: 'Seleziona una sagra da gestire.' });
+        return;
+    }
     const printerId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
     if (!Number.isInteger(printerId) || printerId <= 0 || !validPrinter(req.body)) {
         res.status(400).json({ error: 'Controlla i dati della stampante.' });
         return;
     }
-    const { name, printer_ip, printer_port, codepage_byte, enable_buzzer, is_active } = req.body;
+    const { name, printer_ip, printer_port, codepage_byte, enable_buzzer, is_active, profile_id } = req.body;
     try {
+        const profile = await db_1.pool.query('SELECT id FROM print_profiles WHERE id=$1 AND event_id=$2', [Number(profile_id), eventId]);
+        if (!profile.rowCount) {
+            res.status(400).json({ error: 'Seleziona un profilo di stampa appartenente a questa sagra.' });
+            return;
+        }
         if (is_active === false) {
-            const used = await db_1.pool.query('SELECT COUNT(*)::integer AS count FROM departments WHERE printer_id=$1 AND is_active=TRUE', [printerId]);
+            const used = await db_1.pool.query('SELECT COUNT(*)::integer AS count FROM departments WHERE printer_id=$1 AND event_id=$2 AND is_active=TRUE', [printerId, eventId]);
             if (used.rows[0].count) {
                 res.status(409).json({ error: 'Riassegna prima i reparti attivi che usano questa stampante.' });
                 return;
             }
         }
-        const result = await db_1.pool.query('UPDATE printers SET name=$1, printer_ip=$2, printer_port=$3, codepage_byte=$4, enable_buzzer=$5, is_active=$6 WHERE id=$7 RETURNING *', [name.trim(), printer_ip, Number(printer_port), Number(codepage_byte ?? 19), enable_buzzer, is_active !== false, printerId]);
+        const result = await db_1.pool.query('UPDATE printers SET name=$1, printer_ip=$2, printer_port=$3, codepage_byte=$4, enable_buzzer=$5, profile_id=$6, is_active=$7 WHERE id=$8 AND event_id=$9 RETURNING *', [name.trim(), printer_ip, Number(printer_port), Number(codepage_byte ?? 19), enable_buzzer, Number(profile_id), is_active !== false, printerId, eventId]);
         if (!result.rowCount) {
             res.status(404).json({ error: 'Stampante non trovata.' });
             return;
@@ -292,19 +669,144 @@ app.put('/api/admin/printers/:id', requireAdmin, async (req, res) => {
         res.status(400).json({ error: err.code === '23505' ? 'Esiste già una stampante con questo nome.' : err.message });
     }
 });
+app.delete('/api/admin/printers/:id', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    const printerId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
+    if (!eventId || !Number.isInteger(printerId) || printerId <= 0) {
+        res.status(400).json({ error: 'Stampante o sagra non valida.' });
+        return;
+    }
+    try {
+        const used = await db_1.pool.query('SELECT COUNT(*)::integer AS count FROM departments WHERE printer_id=$1 AND event_id=$2', [printerId, eventId]);
+        if (used.rows[0].count) {
+            res.status(409).json({ error: 'La stampante è assegnata a uno o più reparti. Riassegna prima i reparti.' });
+            return;
+        }
+        const result = await db_1.pool.query('DELETE FROM printers WHERE id=$1 AND event_id=$2 RETURNING id', [printerId, eventId]);
+        if (!result.rowCount) {
+            res.status(404).json({ error: 'Stampante non trovata.' });
+            return;
+        }
+        res.status(204).send();
+    }
+    catch (err) {
+        res.status(400).json({ error: err.message });
+    }
+});
+app.get('/api/admin/print-profiles', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    if (!eventId) {
+        res.status(400).json({ error: 'Seleziona una sagra da gestire.' });
+        return;
+    }
+    try {
+        const result = await db_1.pool.query(`SELECT pr.id,pr.name,pr.header_text,pr.footer_text,COUNT(p.id)::integer AS printer_count
+      FROM print_profiles pr LEFT JOIN printers p ON p.profile_id=pr.id AND p.event_id=pr.event_id
+      WHERE pr.event_id=$1 GROUP BY pr.id ORDER BY pr.name`, [eventId]);
+        res.json(result.rows);
+    }
+    catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+app.post('/api/admin/print-profiles', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    if (!eventId || !validPrintProfile(req.body)) {
+        res.status(400).json({ error: 'Controlla nome, header e footer del profilo.' });
+        return;
+    }
+    try {
+        const result = await db_1.pool.query('INSERT INTO print_profiles (event_id,name,header_text,footer_text) VALUES ($1,$2,$3,$4) RETURNING id,name,header_text,footer_text', [eventId, req.body.name.trim(), req.body.header_text, req.body.footer_text]);
+        res.status(201).json({ ...result.rows[0], printer_count: 0 });
+    }
+    catch (err) {
+        res.status(400).json({ error: err.message });
+    }
+});
+app.put('/api/admin/print-profiles/:id', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    const profileId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
+    if (!eventId || !Number.isInteger(profileId) || profileId <= 0 || !validPrintProfile(req.body)) {
+        res.status(400).json({ error: 'Controlla nome, header e footer del profilo.' });
+        return;
+    }
+    try {
+        const result = await db_1.pool.query('UPDATE print_profiles SET name=$1,header_text=$2,footer_text=$3 WHERE id=$4 AND event_id=$5 RETURNING id,name,header_text,footer_text', [req.body.name.trim(), req.body.header_text, req.body.footer_text, profileId, eventId]);
+        if (!result.rowCount) {
+            res.status(404).json({ error: 'Profilo non trovato.' });
+            return;
+        }
+        const used = await db_1.pool.query('SELECT COUNT(*)::integer AS count FROM printers WHERE profile_id=$1 AND event_id=$2', [profileId, eventId]);
+        res.json({ ...result.rows[0], printer_count: used.rows[0].count });
+    }
+    catch (err) {
+        res.status(400).json({ error: err.code === '23505' ? 'Esiste già un profilo con questo nome.' : err.message });
+    }
+});
+app.delete('/api/admin/print-profiles/:id', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    const profileId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
+    if (!eventId || !Number.isInteger(profileId) || profileId <= 0) {
+        res.status(400).json({ error: 'Profilo o sagra non valido.' });
+        return;
+    }
+    try {
+        const used = await db_1.pool.query('SELECT COUNT(*)::integer AS count FROM printers WHERE profile_id=$1 AND event_id=$2', [profileId, eventId]);
+        if (used.rows[0].count) {
+            res.status(409).json({ error: 'Il profilo è associato a una o più stampanti e non può essere eliminato.' });
+            return;
+        }
+        const result = await db_1.pool.query('DELETE FROM print_profiles WHERE id=$1 AND event_id=$2 RETURNING id', [profileId, eventId]);
+        if (!result.rowCount) {
+            res.status(404).json({ error: 'Profilo non trovato.' });
+            return;
+        }
+        res.status(204).send();
+    }
+    catch (err) {
+        res.status(400).json({ error: err.message });
+    }
+});
+app.post('/api/admin/printers/:id/test', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    const printerId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
+    if (!eventId || !Number.isInteger(printerId) || printerId <= 0) {
+        res.status(400).json({ error: 'Seleziona una sagra e una stampante valide.' });
+        return;
+    }
+    try {
+        const result = await db_1.pool.query('SELECT name, printer_ip, printer_port, codepage_byte, enable_buzzer FROM printers WHERE id=$1 AND event_id=$2', [printerId, eventId]);
+        if (!result.rowCount) {
+            res.status(404).json({ error: 'Stampante non trovata.' });
+            return;
+        }
+        const printer = result.rows[0];
+        const sample = `\x1Ba\x01\x1BE\x01TEST STAMPANTE\x1BE\x00\n${printer.name}\nConnessione LAN OK\n\nData: ${new Date().toLocaleString('it-IT')}\n`;
+        await (0, customPrinter_1.sendToCustomPrinter)(printer.printer_ip, printer.printer_port, (0, customPrinter_1.buildCustomTicketBuffer)(sample, printer.codepage_byte, printer.enable_buzzer));
+        res.json({ message: `Stampa di prova inviata a ${printer.name}.` });
+    }
+    catch (err) {
+        res.status(502).json({ error: err.message || 'Invio della stampa di prova non riuscito.' });
+    }
+});
 app.post('/api/admin/departments', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    if (!eventId) {
+        res.status(400).json({ error: 'Seleziona una sagra da gestire.' });
+        return;
+    }
     if (!validDepartment(req.body)) {
         res.status(400).json({ error: 'Controlla nome, stampante e opzione coperti.' });
         return;
     }
     const { name, printer_id, print_covers } = req.body;
     try {
-        const printer = await db_1.pool.query('SELECT id FROM printers WHERE id=$1 AND is_active=TRUE', [Number(printer_id)]);
+        const printer = await db_1.pool.query('SELECT id FROM printers WHERE id=$1 AND event_id=$2 AND is_active=TRUE', [Number(printer_id), eventId]);
         if (!printer.rowCount) {
             res.status(400).json({ error: 'Seleziona una stampante attiva.' });
             return;
         }
-        const result = await db_1.pool.query(`INSERT INTO departments (name, printer_id, print_covers) VALUES ($1,$2,$3) RETURNING id, name, printer_id, print_covers, is_active`, [name.trim(), Number(printer_id), print_covers]);
+        const result = await db_1.pool.query(`INSERT INTO departments (event_id,name,printer_id,print_covers) VALUES ($1,$2,$3,$4) RETURNING id, name, printer_id, print_covers, is_active`, [eventId, name.trim(), Number(printer_id), print_covers]);
         io.emit('menu:updated');
         res.status(201).json(result.rows[0]);
     }
@@ -313,6 +815,11 @@ app.post('/api/admin/departments', requireAdmin, async (req, res) => {
     }
 });
 app.put('/api/admin/departments/:id', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    if (!eventId) {
+        res.status(400).json({ error: 'Seleziona una sagra da gestire.' });
+        return;
+    }
     const departmentId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
     if (!Number.isInteger(departmentId) || departmentId <= 0) {
         res.status(400).json({ error: 'Identificativo reparto non valido.' });
@@ -324,13 +831,13 @@ app.put('/api/admin/departments/:id', requireAdmin, async (req, res) => {
     }
     const { name, printer_id, print_covers } = req.body;
     try {
-        const printer = await db_1.pool.query('SELECT id FROM printers WHERE id=$1 AND is_active=TRUE', [Number(printer_id)]);
+        const printer = await db_1.pool.query('SELECT id FROM printers WHERE id=$1 AND event_id=$2 AND is_active=TRUE', [Number(printer_id), eventId]);
         if (!printer.rowCount) {
             res.status(400).json({ error: 'Seleziona una stampante attiva.' });
             return;
         }
-        const result = await db_1.pool.query(`UPDATE departments SET name=$1, printer_id=$2, print_covers=$3 WHERE id=$4
-       RETURNING id, name, printer_id, print_covers, is_active`, [name.trim(), Number(printer_id), print_covers, departmentId]);
+        const result = await db_1.pool.query(`UPDATE departments SET name=$1, printer_id=$2, print_covers=$3 WHERE id=$4 AND event_id=$5
+       RETURNING id, name, printer_id, print_covers, is_active`, [name.trim(), Number(printer_id), print_covers, departmentId, eventId]);
         if (!result.rowCount) {
             res.status(404).json({ error: 'Reparto non trovato.' });
             return;
@@ -342,17 +849,157 @@ app.put('/api/admin/departments/:id', requireAdmin, async (req, res) => {
         res.status(400).json({ error: err.message });
     }
 });
+const reportFilters = (query) => {
+    const eventId = Number(query.eventId);
+    if (!Number.isInteger(eventId) || eventId <= 0)
+        throw new Error('Seleziona una serata valida.');
+    const clauses = ['o.event_id = $1', "o.status <> 'CANCELLED'"];
+    const values = [eventId];
+    if (query.userIds !== undefined && query.userIds !== 'all') {
+        const raw = String(query.userIds).split(',').filter(Boolean);
+        const userIds = raw.map(Number);
+        if (userIds.some((id) => !Number.isInteger(id) || id <= 0))
+            throw new Error('Filtro operatori non valido.');
+        if (!userIds.length)
+            clauses.push('FALSE');
+        else {
+            values.push(userIds);
+            clauses.push(`o.user_id = ANY($${values.length}::integer[])`);
+        }
+    }
+    for (const [key, op] of [['from', '>='], ['to', '<=']]) {
+        if (query[key]) {
+            const date = new Date(String(query[key]));
+            if (Number.isNaN(date.getTime()))
+                throw new Error('Intervallo temporale non valido.');
+            values.push(date.toISOString());
+            clauses.push(`o.created_at ${op} $${values.length}::timestamptz`);
+        }
+    }
+    if (query.from && query.to && new Date(String(query.from)).getTime() > new Date(String(query.to)).getTime())
+        throw new Error('La data iniziale deve precedere quella finale.');
+    return { where: clauses.join(' AND '), values };
+};
+const loadReport = async (filters) => {
+    const { where, values } = filters;
+    const [kpi, payment, discounts, products, operators] = await Promise.all([
+        db_1.pool.query(`SELECT COUNT(*)::integer AS order_count, COALESCE(SUM(o.covers),0)::integer AS covers,
+                       COALESCE(SUM(o.gross_total),0)::numeric(12,2) AS gross_total,
+                       COALESCE(SUM(o.discount_amount),0)::numeric(12,2) AS discount_total,
+                       COALESCE(SUM(o.net_total),0)::numeric(12,2) AS net_total,
+                       COALESCE(AVG(o.net_total),0)::numeric(12,2) AS average_ticket
+                FROM orders o WHERE ${where}`, values),
+        db_1.pool.query(`SELECT o.payment_method, COALESCE(SUM(o.net_total),0)::numeric(12,2) AS amount, COUNT(*)::integer AS orders
+                FROM orders o WHERE ${where} GROUP BY o.payment_method`, values),
+        db_1.pool.query(`SELECT o.discount_type, COALESCE(SUM(o.discount_amount),0)::numeric(12,2) AS amount, COUNT(*)::integer AS orders
+                FROM orders o WHERE ${where} AND o.discount_type <> 'NONE' GROUP BY o.discount_type`, values),
+        db_1.pool.query(`SELECT c.id AS category_id, c.name AS category_name, p.id AS product_id, oi.product_name,
+                       COALESCE(v.name, '') AS variation_name, SUM(oi.quantity)::integer AS quantity,
+                       SUM(oi.quantity * oi.unit_price)::numeric(12,2) AS gross_value, p.stock_qty AS remaining_stock
+                FROM order_items oi JOIN orders o ON o.id=oi.order_id
+                JOIN products p ON p.id=oi.product_id JOIN categories c ON c.id=p.category_id
+                LEFT JOIN product_variations v ON v.id=oi.variation_id
+                WHERE ${where} GROUP BY c.id, c.name, p.id, oi.product_name, v.id, v.name, p.stock_qty
+                ORDER BY c.name, oi.product_name, variation_name`, values),
+        db_1.pool.query(`SELECT u.id AS user_id, u.name AS operator_name, COUNT(*)::integer AS order_count,
+                       COALESCE(SUM(o.covers),0)::integer AS covers,
+                       COALESCE(SUM(o.gross_total),0)::numeric(12,2) AS gross_total,
+                       COALESCE(SUM(o.discount_amount),0)::numeric(12,2) AS discount_total,
+                       COALESCE(SUM(o.net_total) FILTER (WHERE o.payment_method='CASH'),0)::numeric(12,2) AS cash_net,
+                       COALESCE(SUM(o.net_total) FILTER (WHERE o.payment_method='POS'),0)::numeric(12,2) AS pos_net,
+                       COALESCE(SUM(o.net_total) FILTER (WHERE o.payment_method='UNPAID'),0)::numeric(12,2) AS unpaid
+                FROM orders o JOIN users u ON u.id=o.user_id WHERE ${where}
+                GROUP BY u.id, u.name ORDER BY u.name`, values),
+    ]);
+    const payments = Object.fromEntries(payment.rows.map((row) => [row.payment_method, row]));
+    const discountByType = Object.fromEntries(discounts.rows.map((row) => [row.discount_type, row]));
+    const totals = kpi.rows[0];
+    const paidNet = Number(payments.CASH?.amount ?? 0) + Number(payments.POS?.amount ?? 0);
+    return { totals: { ...totals, paid_net: paidNet, unpaid_net: Number(payments.UNPAID?.amount ?? 0) }, payments, discounts: discountByType, products: products.rows, operators: operators.rows };
+};
+app.get('/api/admin/reports/meta', requireAdmin, async (_req, res) => {
+    try {
+        const [events, users, printers] = await Promise.all([
+            db_1.pool.query('SELECT id, name, is_active, opened_at, closed_at FROM events ORDER BY opened_at DESC, id DESC'),
+            db_1.pool.query("SELECT id, name, role, is_active FROM users WHERE role='OPERATOR' ORDER BY name"),
+            db_1.pool.query('SELECT p.id, p.name, p.event_id, e.name AS event_name FROM printers p JOIN events e ON e.id=p.event_id WHERE p.is_active=TRUE ORDER BY e.name,p.name'),
+        ]);
+        res.json({ events: events.rows, operators: users.rows, printers: printers.rows });
+    }
+    catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+app.get('/api/admin/reports/summary', requireAdmin, async (req, res) => {
+    try {
+        res.json(await loadReport(reportFilters(req.query)));
+    }
+    catch (err) {
+        res.status(400).json({ error: err.message });
+    }
+});
+app.post('/api/admin/reports/print', requireAdmin, async (req, res) => {
+    const { type, printerId } = req.body;
+    if (!['TOTALS', 'SHIFT'].includes(type) || !Number.isInteger(Number(printerId)) || Number(printerId) <= 0) {
+        res.status(400).json({ error: 'Seleziona il tipo di report e una stampante valida.' });
+        return;
+    }
+    try {
+        const filters = reportFilters({ ...req.body, userIds: type === 'SHIFT' ? req.body.userIds : undefined });
+        if (type === 'SHIFT' && !req.body.userIds) {
+            res.status(400).json({ error: 'Per la chiusura turno seleziona almeno un operatore.' });
+            return;
+        }
+        const printerResult = await db_1.pool.query('SELECT * FROM printers WHERE id=$1 AND event_id=$2 AND is_active=TRUE', [Number(printerId), Number(req.body.eventId)]);
+        if (!printerResult.rowCount) {
+            res.status(400).json({ error: 'Stampante non trovata o inattiva.' });
+            return;
+        }
+        const report = await loadReport(filters);
+        const printer = printerResult.rows[0];
+        const money = (value) => `${Number(value ?? 0).toFixed(2)} EUR`;
+        const lines = [type === 'SHIFT' ? 'CHIUSURA TURNO' : 'TOTALI ATTUALI', `Serata ID ${req.body.eventId}`];
+        if (req.body.from || req.body.to)
+            lines.push(`Periodo: ${req.body.from ?? 'inizio'} - ${req.body.to ?? 'ora'}`);
+        if (type === 'SHIFT') {
+            lines.push('', `Operatori: ${report.operators.map((row) => row.operator_name).join(', ')}`);
+            for (const row of report.operators)
+                lines.push(`${row.operator_name}: ${row.order_count} ord. · omaggi ${money(row.discount_total)} · contanti ${money(row.cash_net)}`);
+            lines.push(`Ordini totali: ${report.totals.order_count}`, `Omaggi totali: ${money(report.totals.discount_total)}`, `Contanti da versare: ${money(report.operators.reduce((sum, row) => sum + Number(row.cash_net), 0))}`, '', 'Firma: ____________________');
+        }
+        else {
+            lines.push('', `Lordo: ${money(report.totals.gross_total)}`, `Sconti/omaggi: ${money(report.totals.discount_total)}`, `Netto incassato: ${money(report.totals.paid_net)}`, `Contanti: ${money(report.payments.CASH?.amount)}`, `POS: ${money(report.payments.POS?.amount)}`, `Da incassare: ${money(report.totals.unpaid_net)}`, `Coperti: ${report.totals.covers}`, `Ordini: ${report.totals.order_count}`, '', 'ARTICOLI');
+            for (const [kind, label] of [['FREE_DRINKS', 'Omaggio bere'], ['FREE_ALL', 'Omaggio totale'], ['PERCENTAGE', 'Sconto %']])
+                lines.splice(3, 0, `${label}: ${money(report.discounts[kind]?.amount)}`);
+            for (const row of report.products)
+                lines.push(`${row.quantity}x ${row.product_name}${row.variation_name ? ` - ${row.variation_name}` : ''} ${money(row.gross_value)}`);
+        }
+        await (0, customPrinter_1.sendToCustomPrinter)(printer.printer_ip, printer.printer_port, (0, customPrinter_1.buildCustomTicketBuffer)(lines.join('\n'), printer.codepage_byte, printer.enable_buzzer));
+        res.json({ message: 'Report inviato alla stampante.' });
+    }
+    catch (err) {
+        res.status(400).json({ error: err.message });
+    }
+});
 app.post('/api/admin/products', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    if (!eventId) {
+        res.status(400).json({ error: 'Seleziona una sagra da gestire.' });
+        return;
+    }
     if (!validProduct(req.body)) {
         res.status(400).json({ error: 'Controlla i dati dell’articolo.' });
         return;
     }
-    const { name, price, category_id, department_id, track_stock, stock_qty, variations, is_active } = req.body;
+    const { name, price, category_id, department_id, track_stock, stock_qty, variation_required, variations, is_active } = req.body;
     const client = await db_1.pool.connect();
     try {
         await client.query('BEGIN');
-        const result = await client.query(`INSERT INTO products (name, price, category_id, department_id, track_stock, stock_qty, is_active)
-       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`, [name.trim(), price, category_id, department_id, track_stock, track_stock ? stock_qty : 0, is_active !== false]);
+        const result = await client.query(`INSERT INTO products (event_id,name,price,category_id,department_id,track_stock,stock_qty,variation_required,is_active)
+       SELECT $1,$2,$3,c.id,d.id,$6,$7,$8,$9 FROM categories c, departments d
+       WHERE c.id=$4 AND c.event_id=$1 AND d.id=$5 AND d.event_id=$1 RETURNING *`, [eventId, name.trim(), price, category_id, department_id, track_stock, track_stock ? stock_qty : 0, variation_required, is_active !== false]);
+        if (!result.rowCount)
+            throw Object.assign(new Error('Categoria o reparto non valido per la sagra selezionata.'), { code: '23503' });
         const product = result.rows[0];
         await saveProductVariations(client, product.id, variations);
         await client.query('COMMIT');
@@ -368,6 +1015,11 @@ app.post('/api/admin/products', requireAdmin, async (req, res) => {
     }
 });
 app.put('/api/admin/products/:id', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    if (!eventId) {
+        res.status(400).json({ error: 'Seleziona una sagra da gestire.' });
+        return;
+    }
     const productId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
     if (!Number.isInteger(productId) || productId <= 0) {
         res.status(400).json({ error: 'Identificativo articolo non valido.' });
@@ -377,13 +1029,14 @@ app.put('/api/admin/products/:id', requireAdmin, async (req, res) => {
         res.status(400).json({ error: 'Controlla i dati dell’articolo.' });
         return;
     }
-    const { name, price, category_id, department_id, track_stock, stock_qty, variations, is_active } = req.body;
+    const { name, price, category_id, department_id, track_stock, stock_qty, variation_required, variations, is_active } = req.body;
     const client = await db_1.pool.connect();
     try {
         await client.query('BEGIN');
-        const result = await client.query(`UPDATE products SET name=$1, price=$2, category_id=$3, department_id=$4,
-       track_stock=$5, stock_qty=$6, is_active=$7
-       WHERE id=$8 RETURNING *`, [name.trim(), price, category_id, department_id, track_stock, track_stock ? stock_qty : 0, is_active !== false, productId]);
+        const result = await client.query(`UPDATE products p SET name=$1, price=$2, category_id=c.id, department_id=d.id,
+       track_stock=$5, stock_qty=$6, variation_required=$7, is_active=$8
+       FROM categories c, departments d
+       WHERE p.id=$9 AND p.event_id=$10 AND c.id=$3 AND c.event_id=$10 AND d.id=$4 AND d.event_id=$10 RETURNING p.*`, [name.trim(), price, category_id, department_id, track_stock, track_stock ? stock_qty : 0, variation_required, is_active !== false, productId, eventId]);
         if (!result.rowCount) {
             await client.query('ROLLBACK');
             res.status(404).json({ error: 'Articolo non trovato.' });
@@ -405,19 +1058,38 @@ app.put('/api/admin/products/:id', requireAdmin, async (req, res) => {
 // 1. Endpoint Menu (Categorie e Prodotti attivi)
 app.get('/api/menu', async (_req, res) => {
     try {
-        const catRes = await db_1.pool.query('SELECT * FROM categories ORDER BY sort_order ASC');
+        const session = requestSession(_req);
+        if (!session) {
+            res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' });
+            return;
+        }
+        const activeEvent = await db_1.pool.query('SELECT id,name FROM events WHERE is_active=TRUE LIMIT 1');
+        if (!activeEvent.rowCount) {
+            res.status(409).json({ error: 'Nessuna sagra attiva al momento.' });
+            return;
+        }
+        const eventId = activeEvent.rows[0].id;
+        const permittedCategories = await db_1.pool.query(`SELECT c.id,c.name,c.color_hex,c.sort_order,c.is_beverage,
+      (u.role='ADMIN' OR NOT COALESCE(s.restrict_to_assigned,FALSE) OR EXISTS (
+        SELECT 1 FROM user_category_permissions p WHERE p.event_id=c.event_id AND p.user_id=u.id AND p.category_id=c.id
+      )) AS is_enabled
+      FROM categories c CROSS JOIN users u
+      LEFT JOIN user_category_settings s ON s.event_id=c.event_id AND s.user_id=u.id
+      WHERE c.event_id=$1 AND u.id=$2 AND u.is_active=TRUE ORDER BY c.sort_order,c.name`, [eventId, session.userId]);
+        const categoryIds = permittedCategories.rows.filter((category) => category.is_enabled).map((category) => Number(category.id));
         const prodRes = await db_1.pool.query(`
-      SELECT p.id, p.category_id, p.department_id, p.name, p.price, p.track_stock, p.stock_qty,
+      SELECT p.id, p.category_id, p.department_id, p.name, p.price, p.track_stock, p.stock_qty, p.variation_required,
              p.sort_order, p.is_active, c.is_beverage,
              COALESCE(json_agg(json_build_object('id', v.id, 'name', v.name)
                ORDER BY v.sort_order, v.id) FILTER (WHERE v.id IS NOT NULL AND v.is_active), '[]'::json) AS variations
       FROM products p 
       JOIN categories c ON p.category_id = c.id 
       LEFT JOIN product_variations v ON v.product_id = p.id
-      WHERE p.is_active = TRUE 
+      WHERE p.is_active = TRUE AND p.event_id=$1 AND p.category_id=ANY($2::integer[])
       GROUP BY p.id, c.is_beverage ORDER BY p.sort_order ASC
-    `);
-        res.json({ categories: catRes.rows, products: prodRes.rows });
+    `, [eventId, categoryIds]);
+        const categories = permittedCategories.rows.filter((category) => category.is_enabled);
+        res.json({ eventId, eventName: activeEvent.rows[0].name, categories, products: prodRes.rows });
     }
     catch (err) {
         res.status(500).json({ error: err.message });
@@ -444,6 +1116,15 @@ app.get('/api/orders/my', async (req, res) => {
 // 3. Endpoint Creazione Ordine, Sconti, Scalo Giacenze e Stampa Custom
 app.post('/api/orders', async (req, res) => {
     try {
+        const session = requestSession(req);
+        if (!session) {
+            res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' });
+            return;
+        }
+        if (session.role === 'ADMIN' || session.userId !== Number(req.body.userId)) {
+            res.status(403).json({ error: 'Non sei autorizzato a inviare questo ordine.' });
+            return;
+        }
         const result = await (0, orderService_1.createOrderTransaction)(req.body, io);
         res.status(201).json(result);
     }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
-import { ShoppingCart, History, CheckCircle2, AlertCircle, LogOut } from 'lucide-react';
+import { ShoppingCart, History, CheckCircle2, AlertCircle, LogOut, Monitor, TabletSmartphone } from 'lucide-react';
 import { HistoryView } from './components/HistoryView';
 import { useOrderStore, type Product } from './store/useOrderStore';
 import { PosView, type Category } from './components/PosView';
@@ -8,9 +8,14 @@ import { LoginView } from './components/LoginView';
 import { AdminProductsView } from './components/AdminProductsView';
 import { AdminUsersView } from './components/AdminUsersView';
 import { AdminPrintersView } from './components/AdminPrintersView';
+import { AdminStatsView } from './components/AdminStatsView';
+import { AdminEventsView } from './components/AdminEventsView';
 
 export default function App() {
-  const [tab, setTab] = useState<'POS' | 'HISTORY' | 'ADMIN_MENU' | 'ADMIN_PRINTERS' | 'ADMIN_USERS' | 'ADMIN_STATS'>('POS');
+  const [tab, setTab] = useState<'POS' | 'HISTORY' | 'ADMIN_EVENTS' | 'ADMIN_MENU' | 'ADMIN_PRINTERS' | 'ADMIN_USERS' | 'ADMIN_STATS'>('POS');
+  const [activeEvent, setActiveEvent] = useState<{ id: number; name: string } | null>(null);
+  const [managedEvent, setManagedEvent] = useState<{ id: number; name: string } | null>(null);
+  const [operatorEventName, setOperatorEventName] = useState('');
   const [categories, setCategories] = useState<Category[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [selectedCat, setSelectedCat] = useState<number | null>(null);
@@ -20,25 +25,44 @@ export default function App() {
   const store = useOrderStore();
 
   useEffect(() => {
-    if (store.isAuthenticated) setTab(store.userRole === 'ADMIN' ? 'ADMIN_MENU' : 'POS');
+    if (store.isAuthenticated) setTab(store.userRole === 'ADMIN' ? 'ADMIN_EVENTS' : 'POS');
   }, [store.isAuthenticated, store.userId]);
+
+  useEffect(() => {
+    if (!store.isAuthenticated || store.userRole !== 'ADMIN') return;
+    const socket = io();
+    socket.on('sagra:activated', (event: { id: number; name: string }) => {
+      setActiveEvent({ id: event.id, name: event.name });
+      setManagedEvent({ id: event.id, name: event.name });
+    });
+    fetch('/api/admin/events', { headers: { Authorization: `Bearer ${store.sessionToken}` } })
+      .then((r) => r.json()).then((events) => {
+        const current = events.find((event: { is_active: boolean }) => event.is_active);
+        setActiveEvent(current ? { id: current.id, name: current.name } : null);
+        setManagedEvent(current ? { id: current.id, name: current.name } : null);
+      }).catch(() => { setActiveEvent(null); setManagedEvent(null); });
+    return () => { socket.disconnect(); };
+  }, [store.isAuthenticated, store.userRole, store.sessionToken]);
 
   useEffect(() => {
     if (!store.isAuthenticated) return;
     if (store.userRole === 'ADMIN') return;
 
-    const loadMenu = () => fetch('/api/menu')
-      .then((r) => r.json())
+    const loadMenu = () => fetch('/api/menu', { headers: { Authorization: `Bearer ${store.sessionToken}` } })
+      .then(async (r) => { const data = await r.json(); if (!r.ok) throw new Error(data.error || 'Impossibile caricare il menu della sagra attiva.'); return data; })
       .then((data) => {
+        const orderStore = useOrderStore.getState();
+        if (orderStore.menuEventId !== null && orderStore.menuEventId !== data.eventId) orderStore.clearOrder();
+        else if (orderStore.menuEventId === null && orderStore.items.length > 0) orderStore.clearOrder();
+        orderStore.setMenuEventId(data.eventId);
+        setOperatorEventName(data.eventName ?? '');
         setCategories(data.categories || []);
         setProducts(data.products || []);
         useOrderStore.getState().syncProducts(data.products || []);
-        if (data.categories && data.categories.length > 0) {
-          setSelectedCat(data.categories[0].id);
-        }
+        setSelectedCat(data.categories?.[0]?.id ?? null);
       })
-      .catch(() => {
-        setFeedback({ type: 'err', msg: 'Errore di connessione al server della sagra.' });
+      .catch((error) => {
+        setFeedback({ type: 'err', msg: error instanceof Error ? error.message : 'Errore di connessione al server della sagra.' });
       });
     void loadMenu();
 
@@ -52,6 +76,12 @@ export default function App() {
       );
     });
     socket.on('menu:updated', loadMenu);
+    socket.on('sagra:activated', (event: { name: string }) => {
+      useOrderStore.getState().clearOrder();
+      setOperatorEventName(event.name);
+      setFeedback({ type: 'ok', msg: `È attiva ${event.name}. Il carrello è stato svuotato e il menu aggiornato.` });
+      void loadMenu();
+    });
 
     socket.on('print:failed', (data: { dailyNumber: number; error: string }) => {
       setFeedback({
@@ -63,7 +93,7 @@ export default function App() {
     return () => {
       socket.disconnect();
     };
-  }, [store.isAuthenticated, store.userRole]);
+  }, [store.isAuthenticated, store.userRole, store.sessionToken]);
 
   // Se l'operatore non ha effettuato il login, mostra la schermata PIN
   if (!store.isAuthenticated) {
@@ -76,7 +106,7 @@ export default function App() {
         <header className="bg-slate-900 text-white px-4 py-4 flex items-center justify-between shadow-md">
           <div>
             <h1 className="font-bold text-lg leading-tight">SAGRA POS · AMMINISTRAZIONE</h1>
-            <p className="text-xs text-slate-400">Configurazione · {store.operatorName}</p>
+            <p className="text-xs text-slate-400">Configurazione · {activeEvent?.name ?? 'Nessuna sagra attiva'} · {store.operatorName}</p>
           </div>
           <button onClick={store.logoutUser} className="px-3.5 py-2 rounded-lg font-semibold flex items-center gap-2 bg-red-600/20 text-red-300 hover:bg-red-600 hover:text-white transition-colors">
             <LogOut size={18} /> Esci
@@ -86,6 +116,7 @@ export default function App() {
           <aside className="bg-white border-b md:border-b-0 md:border-r border-slate-200 p-3 md:w-64 md:min-h-full">
             <nav aria-label="Menu amministrazione" className="flex md:flex-col gap-2 overflow-x-auto">
               {[
+                { id: 'ADMIN_EVENTS', label: 'Sagre' },
                 { id: 'ADMIN_MENU', label: 'Articoli' },
                 { id: 'ADMIN_PRINTERS', label: 'Stampanti' },
                 { id: 'ADMIN_USERS', label: 'Utenti' },
@@ -98,20 +129,12 @@ export default function App() {
             </nav>
           </aside>
           <section className="flex-1 min-w-0">
-            {tab === 'ADMIN_MENU' ? <AdminProductsView token={store.sessionToken} onAuthExpired={store.logoutUser} /> : tab === 'ADMIN_PRINTERS' ? (
-              <AdminPrintersView token={store.sessionToken} onAuthExpired={store.logoutUser} />
+            {tab === 'ADMIN_EVENTS' ? <AdminEventsView token={store.sessionToken} activeEventId={activeEvent?.id ?? null} selectedEventId={managedEvent?.id ?? null} onSelectEvent={(event) => setManagedEvent({ id: event.id, name: event.name })} onCreated={(event) => setManagedEvent({ id: event.id, name: event.name })} onActivated={(event) => { setActiveEvent({ id: event.id, name: event.name }); setManagedEvent({ id: event.id, name: event.name }); }} onRenamed={(event) => { if (managedEvent?.id === event.id) setManagedEvent({ id: event.id, name: event.name }); if (activeEvent?.id === event.id) setActiveEvent({ id: event.id, name: event.name }); }} onDeleted={(deletedId, event) => { if (activeEvent?.id === deletedId && event) setActiveEvent({ id: event.id, name: event.name }); if (managedEvent?.id === deletedId) setManagedEvent(event ? { id: event.id, name: event.name } : null); }} onAuthExpired={store.logoutUser} /> : tab === 'ADMIN_MENU' ? <AdminProductsView token={store.sessionToken} eventId={managedEvent?.id ?? null} eventName={managedEvent?.name ?? ''} onAuthExpired={store.logoutUser} /> : tab === 'ADMIN_PRINTERS' ? (
+              <AdminPrintersView token={store.sessionToken} eventId={managedEvent?.id ?? null} eventName={managedEvent?.name ?? ''} onAuthExpired={store.logoutUser} />
             ) : tab === 'ADMIN_USERS' ? (
-              <AdminUsersView token={store.sessionToken} currentUserId={store.userId} onAuthExpired={store.logoutUser} />
+              <AdminUsersView token={store.sessionToken} currentUserId={store.userId} eventId={managedEvent?.id ?? null} eventName={managedEvent?.name ?? ''} onAuthExpired={store.logoutUser} />
             ) : (
-              <main className="p-6 md:p-10 max-w-3xl">
-                <h2 className="text-2xl font-extrabold text-slate-900">
-                  Statistiche
-                </h2>
-                <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-5 text-amber-950">
-                  <p className="font-bold">Sezione in sviluppo</p>
-                  <p className="mt-1 text-sm">Questa funzione non è ancora disponibile. La gestione degli articoli è già attiva dal menu amministrazione.</p>
-                </div>
-              </main>
+              <AdminStatsView token={store.sessionToken} onAuthExpired={store.logoutUser} />
             )}
           </section>
         </div>
@@ -139,42 +162,56 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      <header className="bg-slate-900 text-white px-4 py-3 flex items-center justify-between shadow-md">
-        <div>
-          <h1 className="font-bold text-lg leading-tight">SAGRA POS</h1>
-          <p className="text-xs text-slate-400">
-            Operatore: <strong className="text-white">{store.operatorName}</strong>
+      <header className="bg-slate-900 text-white px-2 py-1.5 sm:px-4 sm:py-3 flex items-center justify-between gap-2 shadow-md">
+        <div className="min-w-0 flex-1 pr-1">
+          <h1 className="truncate font-bold text-sm sm:text-lg leading-tight">{operatorEventName || 'SAGRA POS'}</h1>
+          <p className="truncate text-[11px] sm:text-xs leading-tight text-slate-400 mt-0.5">
+            <span className="hidden sm:inline">SAGRA POS · </span><span className="hidden sm:inline">Operatore: </span><strong className="text-white">{store.operatorName}</strong>
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex shrink-0 gap-1 sm:gap-2">
           <button
             onClick={() => setTab('POS')}
-            className={`px-3.5 py-2 rounded-lg font-semibold flex items-center gap-2 ${
+            aria-label="Cassa"
+            title="Cassa"
+            className={`h-9 w-9 sm:h-auto sm:w-auto sm:px-3.5 sm:py-2 justify-center rounded-lg font-semibold flex items-center gap-2 ${
               tab === 'POS' ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-300'
             }`}
           >
-            <ShoppingCart size={18} /> Cassa
+            <ShoppingCart size={18} /><span className="hidden sm:inline">Cassa</span>
           </button>
           <button
             onClick={() => {
               setTab('HISTORY');
               loadHistory();
             }}
-            className={`px-3.5 py-2 rounded-lg font-semibold flex items-center gap-2 ${
+            aria-label="I miei ordini"
+            title="I miei ordini"
+            className={`h-9 w-9 sm:h-auto sm:w-auto sm:px-3.5 sm:py-2 justify-center rounded-lg font-semibold flex items-center gap-2 ${
               tab === 'HISTORY' ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-300'
             }`}
           >
-            <History size={18} /> I Miei Ordini
+            <History size={18} /><span className="hidden sm:inline">I Miei Ordini</span>
+          </button>
+          <button
+            onClick={() => store.setDisplayMode(store.displayMode === 'PC' ? 'MOBILE' : 'PC')}
+            className="h-9 w-9 sm:h-auto sm:w-auto sm:px-3 sm:py-2 justify-center rounded-lg font-semibold flex items-center gap-2 bg-slate-800 text-slate-300 hover:bg-slate-700"
+            title={store.displayMode === 'PC' ? 'Passa alla visualizzazione tablet/smartphone' : 'Passa alla visualizzazione PC'}
+            aria-label={store.displayMode === 'PC' ? 'Passa alla visualizzazione tablet o smartphone' : 'Passa alla visualizzazione PC'}
+          >
+            {store.displayMode === 'PC' ? <TabletSmartphone size={18} /> : <Monitor size={18} />}
+            <span className="hidden xl:inline">Vista {store.displayMode === 'PC' ? 'tablet' : 'PC'}</span>
           </button>
           <button
             onClick={() => {
               setTab('POS');
               store.logoutUser();
             }}
-            className="px-3.5 py-2 rounded-lg font-semibold flex items-center gap-2 bg-red-600/20 text-red-300 hover:bg-red-600 hover:text-white transition-colors"
+            className="h-9 w-9 sm:h-auto sm:w-auto sm:px-3.5 sm:py-2 justify-center rounded-lg font-semibold flex items-center gap-2 bg-red-600/20 text-red-300 hover:bg-red-600 hover:text-white transition-colors"
             title="Cambia Operatore"
+            aria-label="Esci e cambia operatore"
           >
-            <LogOut size={18} /> Esci
+            <LogOut size={18} /><span className="hidden sm:inline">Esci</span>
           </button>
         </div>
       </header>
@@ -198,6 +235,7 @@ export default function App() {
           onSelectCat={setSelectedCat}
           onOrderSuccess={showSuccess}
           onOrderError={showError}
+          displayMode={store.displayMode}
         />
       ) : tab === 'HISTORY' ? (
         <HistoryView orders={myOrders} />

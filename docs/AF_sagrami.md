@@ -18,7 +18,7 @@ Il sistema opera interamente in **rete locale (LAN)** per garantire continuità 
 ## 2. Attori e Profili Utente
 L'accesso al sistema avviene tramite selezione rapida del profilo e inserimento di un PIN numerico a 4 cifre.
 
-* **Amministratore (Capo Sagra / Cassiere Capo):** Ha il controllo completo sul sistema. Configura il menu, gestisce le giacenze, associa le stampanti termiche ai reparti, imposta i permessi sugli sconti, monitora le statistiche in tempo reale ed esegue le chiusure di cassa e di turno.
+* **Amministratore (Capo Sagra):** Accede a un pannello di configurazione dedicato, senza funzioni di cassa. Gestisce sagre ed edizioni, menu, giacenze, stampanti e utenti; consulta le statistiche e stampa i report.
 * **Operatore Cassa / Cameriere (Palmare):** Raccoglie gli ordini direttamente ai tavoli tramite smartphone o tablet, applica eventuali omaggi o sconti, gestisce l'incasso, monitora lo storico delle proprie comande ed effettua ristampe o aggiunte ai tavoli.
 * **Addetto Reparto (Cucina, Griglia, Bar, Pizzeria):** Riceve le comande smistate per competenza (su stampante termica LAN e/o monitor KDS) e gestisce la preparazione dei piatti e dei coperti.
 
@@ -27,29 +27,41 @@ L'accesso al sistema avviene tramite selezione rapida del profilo e inserimento 
 ## 3. Requisiti Funzionali per Modulo
 
 ### 3.1 Modulo Configurazione e Anagrafiche (Admin)
-* **Gestione Eventi / Serate:** Possibilità di aprire e chiudere singole sessioni di lavoro (es. "Venerdì Sera", "Domenica Pranzo") per mantenere separati i conteggi pur conservando lo storico generale della sagra.
+* **Pannello Admin:** Navigazione dedicata alle sezioni Sagre, Articoli, Stampanti, Utenti e Statistiche; il profilo amministratore non visualizza la cassa.
+* **Gestione Sagre ed Edizioni:** L'amministratore può creare sagre indipendenti (es. SagraA, SagraB) e nuove edizioni annuali vuote oppure duplicando menu e configurazione da un'edizione precedente. La duplicazione è facoltativa e, se scelta, copia categorie, articoli, variazioni, reparti e stampanti azzerando le giacenze.
+  * Ogni edizione mantiene ordini, statistiche, listino, categorie, reparti, stampanti e giacenze separati. Gli account e i PIN degli utenti restano condivisi.
+  * L'amministratore può scegliere quale edizione gestire e attivarne una sola alla volta. Solo l'edizione attiva è visibile agli operatori e riceve i nuovi ordini; il cambio di edizione svuota i carrelli aperti per prevenire ordini sul menu precedente.
+  * L'amministratore può eliminare un'edizione non attiva dopo conferma; la cancellazione rimuove anche ordini e configurazione. L'edizione attiva e l'ultima sagra non sono eliminabili.
+  * Le statistiche possono consultare anche edizioni non attive senza mescolare i dati tra sagre.
 * **Gestione Categorie e Reparti:**
+  * Nel menu Articoli le schede sono **Reparti**, **Categorie**, **Articoli** e **Listino**. La scheda Categorie consente creazione, modifica tramite popup ed eliminazione; non si elimina una categoria che contiene articoli.
   * Ogni reparto sceglie una stampante già configurata; il reparto conserva l'opzione di stampa coperti, mentre IP, porta, code page e cicalino appartengono alla stampante.
-  * Il listino completo è importabile ed esportabile in CSV. Per portare la configurazione su un altro database si esportano anche reparti e stampanti; gli articoli fanno riferimento a categoria e reparto tramite nome nel CSV.
+  * L'amministratore può creare, modificare ed eliminare stampanti e profili di stampa. Ogni stampante è associata a un profilo; un profilo associato non può essere eliminato. Anche una stampante assegnata a un reparto non può essere eliminata finché il reparto non viene riassegnato.
+  * Le schede **Stampanti** e **Profili stampa** sono disponibili nella sezione Stampanti. I profili predefiniti Interno ed Esterno possono essere modificati e rimossi come gli altri, se non sono associati a stampanti; si possono creare ulteriori profili.
+  * Il listino completo è importabile ed esportabile in CSV; l'import associa articoli a categorie e reparti tramite nome. Categorie, reparti e stampanti sono esportabili in CSV separati per la portabilità della configurazione.
   * Creazione di categorie di menu (es. Primi, Secondi, Contorni, Bevande, Dolci) con assegnazione di un **colore identificativo** e di un flag **"Categoria Bere/Bar"** (necessario per il calcolo automatico dell'Omaggio Bere).
-  * Creazione e modifica dei reparti di produzione (es. Cucina, Griglia, Bar), con configurazione dell'**indirizzo IP e porta della stampante termica LAN**, stampa coperti e cicalino.
-* **Gestione Utenti:** Creazione, modifica, cancellazione e disattivazione degli utenti; ogni profilo ha nome, PIN a 4 cifre e tipologia (Amministratore, Operatore, Reparto/Cucina).
+  * Creazione e modifica dei reparti di produzione (es. Cucina, Griglia, Bar), con selezione di una stampante LAN configurata e opzione stampa coperti.
+* **Gestione Utenti:** Creazione, modifica, cancellazione e disattivazione degli utenti; ogni profilo ha nome, PIN a 4 cifre e tipologia (Amministratore, Operatore, Reparto/Cucina). Per ogni utente non amministratore l'admin può abilitare o disabilitare le categorie disponibili nella singola edizione. Per impostazione iniziale tutte le categorie sono abilitate; l'amministratore non è soggetto a restrizioni.
 * **Anagrafica Prodotti e Variazioni:**
   * Inserimento di nome piatto, prezzo unitario, categoria, reparto di stampa e stato (attivo/nascosto).
   * Possibilità di nascondere e riattivare un articolo senza cancellarlo, così lo storico degli ordini conserva i riferimenti al prodotto.
   * **Gestione Giacenze (Contapezzi):** Flag per attivare il conteggio porzioni disponibili. L'admin imposta la quantità iniziale e può aggiungere rifornimenti "al volo" durante il servizio.
-  * **Variazioni:** Configurazione delle variazioni selezionabili per singolo articolo (es. *Fresca*, *Fuori frigo*, *Ben cotta*, *Senza cipolla*). Nel carrello l'operatore assegna una variazione a una porzione; se la riga contiene più porzioni, la quantità viene divisa in righe distinte per variazione.
+  * **Variazioni:** Configurazione delle variazioni selezionabili per singolo articolo (es. *Fresca*, *Fuori frigo*, *Ben cotta*, *Senza cipolla*). Per ogni articolo l'amministratore può attivare separatamente l'opzione **Variazione obbligatoria**; è consentita solo se è configurata almeno una variazione attiva. Quando un operatore seleziona un articolo con questa opzione, deve scegliere una variazione prima che la riga venga aggiunta al carrello. Gli altri articoli mantengono l'aggiunta diretta e la variazione resta facoltativa. Nel carrello l'operatore può assegnare o cambiare variazione per una porzione; se la riga contiene più porzioni, la quantità viene divisa in righe distinte per variazione.
 * **Permessi Sconti:** Possibilità per l'admin di abilitare l'uso degli sconti direttamente agli operatori o richiedere l'inserimento del PIN Amministratore per convalidarli.
 
 ### 3.2 Modulo Presa Ordine al Tavolo e Gestione Sconti (Operatore)
 Interfaccia ottimizzata per l'uso mobile con una mano tra i tavoli.
+
+* **Layout per dispositivo:** Nella schermata di login si può scegliere la visualizzazione PC o tablet/smartphone; la preferenza viene salvata sul dispositivo ed è modificabile anche dopo l'accesso. Le credenziali e le funzioni non cambiano.
+  * PC mantiene menu e carrello affiancati. Tablet/smartphone usa controlli più grandi e un riepilogo carrello apribile dalla barra fissa in basso.
+  * Nella visualizzazione tablet/smartphone la sezione sconti e omaggi è chiusa in un pulsante e si apre su richiesta; se è già applicato uno sconto, il pulsante ne mostra il tipo.
 
 * **Dati Obbligatori di Testata Ordine:** Prima di inviare la comanda, l'operatore compila una maschera rapida contenente:
   * **Numero Tavolo:** Tastierino numerico rapido o selezione da griglia.
   * **Nome Cliente:** Campo testo breve (es. "Mario Rossi") per facilitare l'identificazione del cliente al tavolo.
   * **Numero Coperti:** Selettore rapido (`+` / `-` o tasti numerici `1-10`). Questo dato è operativo: serve al reparto Bar/Sala per preparare immediatamente il numero corretto di bicchieri, posate e caraffe.
 * **Composizione Comanda (Carrello):**
-  * Griglia prodotti divisa per categorie cromatiche con indicazione in tempo reale delle porzioni rimaste e disabilitazione automatica dei prodotti esauriti (giacenza = 0).
+  * Griglia prodotti divisa per categorie cromatiche con indicazione in tempo reale delle porzioni rimaste e disabilitazione automatica dei prodotti esauriti (giacenza = 0). Per gli articoli con variazione obbligatoria, il tocco apre la scelta e non aggiunge l'articolo finché l'operatore non seleziona una variazione.
   * Riepilogo ordine con tasti rapidi `+` / `-`, eliminazione riga e assegnazione delle variazioni per singola porzione. Se una quantità viene suddivisa tra variazioni diverse, ogni gruppo appare su una riga distinta.
 * **Applicazione Sconti e Omaggi:**
   * Nel riepilogo ordine è presente la funzione **"Sconto / Omaggio"** con 3 modalità selezionabili (mutuamente esclusive per singolo ordine, con campo opzionale "Note/Motivo sconto", es. *Staff*, *Musicisti*):
@@ -59,7 +71,8 @@ Interfaccia ottimizzata per l'uso mobile con una mano tra i tavoli.
   * **Regola di Magazzino:** L'applicazione di qualsiasi sconto o omaggio **scala comunque le giacenze** dei prodotti ordinati, poiché le materie prime e le bevande vengono effettivamente erogate.
 * **Gestione Pagamento (Flessibile):**
   * Supporto al **pagamento immediato al tavolo** (Contanti, POS mobile, o chiusura diretta a 0,00 € per gli Omaggi Totali) con calcolatore automatico del resto tramite tagli rapidi (10€, 20€, 50€).
-  * Supporto al **pagamento posticipato** (ordine inviato in preparazione con stato "Da saldare", incassato successivamente alla cassa centrale ricercando per numero tavolo o nome cliente).
+  * **Pagamento al momento:** sia il cameriere al tavolo sia l'addetto alla cassa registrano il pagamento prima di confermare e stampare l'ordine. Non è previsto l'invio di ordini "Da saldare".
+  * **Conferma e stampa comanda:** al tavolo vengono stampati i ticket dei soli reparti coinvolti; ciascun reparto consegna al cliente il proprio ticket insieme agli articoli. Alla cassa vengono stampati i ticket dei reparti e, in aggiunta, un unico scontrino riepilogativo **Esterno** sulla stampante dedicata al pubblico.
 
 ### 3.3 Modulo Storico Ordini e Chiusura Turno Operatore
 Ogni operatore dispone di una sezione personale ("I Miei Ordini") filtrata automaticamente sul proprio profilo.
@@ -79,7 +92,9 @@ Alla conferma dell'ordine, il sistema elabora e distribuisce i flussi di lavoro 
   * **Metadati:** Numero progressivo ordine, nome dell'operatore, data e ora.
   * **Corpo comanda:** Elenco quantità, nome piatto ed eventuali note/varianti evidenziate.
   * **Regola specifica Coperti:** Il dato `COPERTI` viene sempre stampato in evidenza sul ticket del **Bar/Sala** (per preparare bicchieri e posate) e sullo scontrino riepilogativo.
+* **Profili e destinazioni di stampa:** Ogni stampante è associata a un profilo **Interno** o **Esterno**. Il profilo Interno produce i ticket di reparto, senza header e footer; i ticket accompagnano gli articoli e sono consegnati al cliente dai singoli reparti. Il profilo Esterno produce lo scontrino riepilogativo destinato al pubblico e permette di configurare header e footer. La configurazione per edizione assegna una stampante a ciascun reparto e una stampante dedicata al riepilogo Esterno.
 * **Dettaglio Sconti sullo Scontrino Riepilogativo:** Se sull'ordine è stato applicato uno sconto o omaggio, lo scontrino cliente/cassa riporta chiaramente: `Totale Lordo`, `Tipo Sconto/Omaggio` (es. *Omaggio Bere*, *Omaggio Totale*, *Sconto 20%*), `Importo Scontato` e `Totale Netto Pagato`.
+* **Avvio delle stampe:** il comando **Conferma e stampa comanda** produce in un'unica operazione i ticket di tutti i reparti interessati. Se l'ordine è gestito alla cassa, lo stesso comando invia anche un solo scontrino riepilogativo Esterno; nel flusso al tavolo non stampa riepiloghi aggiuntivi.
 * **Monitor Cucina / KDS (Opzionale):** Schermata web per tablet/monitor di reparto che mostra le comande in coda in tempo reale con timer di attesa e pulsante per segnare l'ordine come "Pronto".
 
 ### 3.5 Modulo Statistiche, Filtri Multi-Operatore e Stampa Totali (Admin)
@@ -90,9 +105,10 @@ Strumento di controllo gestionale e contabile accessibile dall'amministratore.
   * **Ripartizione Incassi e Sconti:**
     * Suddivisione incassi netti per metodo di pagamento (**Contanti**, **POS/Carta**).
     * Dettaglio valore scontato per tipologia (**Omaggio Bere**, **Omaggio Totale**, **Sconti %**).
-  * **Analisi Articoli Venduti:** Tabella raggruppata per categoria che mostra per ogni voce di menu: quantità totale erogata (inclusi gli omaggi), valore lordo generato e giacenza residua.
+  * **Analisi Articoli Venduti:** Tabella raggruppata per categoria che mostra per ogni voce di menu: quantità totale erogata (inclusi gli omaggi), valore lordo generato e giacenza residua. Per impostazione iniziale le quantità delle variazioni sono accorpate nel totale articolo; un flag permette di visualizzarle separate per variazione.
+  * **Esportazione Excel:** La selezione corrente si esporta in un file `.xlsx` con un foglio **Articoli** e un foglio **Operatori**, rispettando i filtri attivi. Il foglio Articoli contiene la voce totale dei coperti, il totale di ciascun articolo e, se vendute, le righe di dettaglio per variazione. Il foglio Operatori contiene ordini, coperti, valore lordo, sconti/omaggi e importi netti per contanti, POS e totale incassato; eventuali importi non pagati sono indicati separatamente.
 * **Sistema di Filtri Combinabili:**
-  * **Filtro Temporale:** Selezione per singola serata/evento o per fascia oraria specifica (es. turno pranzo vs turno cena).
+  * **Filtro Temporale:** Selezione per singola sagra/edizione e per fascia oraria specifica (es. turno pranzo vs turno cena). I dati di edizioni diverse non vengono aggregati.
   * **Filtro Multi-Operatore:** Possibilità di selezionare tramite checkbox **tutti gli operatori**, un **singolo cameriere** oppure un **gruppo specifico di operatori** (es. solo i camerieri del turno serale). Tutti i KPI, gli sconti e le quantità vendute si aggiornano dinamicamente in base alla selezione.
 * **Stampa Report su Stampante Termica LAN:**
   * **Stampa "Totali Attuali":** Invio diretto su rotolo termico da 80mm del riepilogo finanziario (Totale Lordo, dettaglio Sconti/Omaggi, Incasso Netto diviso per Contanti/POS), dei coperti e dell'elenco completo delle quantità vendute per singolo articolo, coerente con i filtri attivi a schermo.

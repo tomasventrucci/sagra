@@ -2,6 +2,69 @@
 
 Tutte le modifiche rilevanti, le scelte architetturali e i moduli implementati nel progetto sono documentati in questo file.
 
+## - 2026-12-04 (Dati di test statistiche)
+* Aggiunto `server/src/db/test-statistiche.sql`, che crea un'edizione dimostrativa non attiva con operatori, articoli, variazioni e ordini su più date, pagamenti e sconti.
+* Lo script è rieseguibile senza duplicare gli ordini generati e non modifica l'edizione attiva né invia stampe.
+
+## - 2026-12-04 (Export Excel statistiche)
+* L'esportazione della selezione corrente produce un file `.xlsx` con i fogli **Articoli** e **Operatori**.
+* Il foglio Articoli mostra sempre il totale di ogni articolo e le relative righe di variazione; la dashboard mantiene la vista aggregata di default e il flag per il dettaglio.
+* Aggiunta la voce totale **Coperti** nel foglio Articoli.
+* Il foglio Operatori include ordini, coperti, lordo, sconti/omaggi, incassi contanti/POS, totale incassato e importi non pagati.
+
+## - 2026-12-04 (Variazioni obbligatorie per articolo)
+* Aggiunta nel listino l'opzione indipendente **Variazione obbligatoria** per ogni articolo; resta disattivata per impostazione iniziale e richiede almeno una variazione attiva.
+* Nel POS, selezionando un articolo configurato come obbligatorio, si apre la scelta delle variazioni e l'articolo viene inserito nel carrello solo dopo la selezione.
+* Aggiunta la validazione server per impedire ordini senza variazione obbligatoria; esportazione/importazione CSV e duplicazione delle edizioni conservano la configurazione.
+
+## - 2026-12-04 (Popup admin standardizzati)
+* Introdotto un componente condiviso per i popup di modifica con titolo contestuale, chiusura `X` in alto a destra e azioni **Annulla** / **Salva** in basso a destra.
+* Applicato a stampanti, profili, utenti, articoli, categorie e sagre.
+
+## - 2026-12-04 (Schede Articoli e categorie)
+* Riorganizzate le schede in Reparti, Categorie, Articoli e Listino.
+* Spostata la gestione categorie nella scheda dedicata; modifica tramite popup e cancellazione protetta quando sono presenti articoli associati.
+
+## - 2026-12-04 (Popup di modifica anagrafiche)
+* La modifica di utenti e articoli avviene in popup interni all'app, separati dai moduli di creazione.
+* Aggiunta la modifica del nome sagra tramite popup; l'azione Configura continua a selezionare l'edizione da amministrare e Attiva determina quella usata dagli operatori.
+
+## - 2026-12-04 (Abilitazione categorie per utente)
+* In Gestione Utenti è possibile configurare le categorie consentite per ogni utente e sagra; inizialmente tutte le categorie sono abilitate.
+* Le categorie filtrate vengono applicate sia al menu dell'operatore sia alla validazione server degli ordini. Gli amministratori mantengono accesso completo.
+
+## - 2026-12-04 (Schede e gestione profili stampante)
+* Separata la sezione Stampanti nelle schede **Stampanti** e **Profili stampa**.
+* Aggiunti creazione, modifica ed eliminazione di stampanti e profili nominati; il backend blocca l'eliminazione di stampanti usate da reparti e profili associati a stampanti.
+* Ogni stampante seleziona il profilo di stampa associato. I profili Interno ed Esterno iniziali sono modificabili e rimovibili se non utilizzati; se ne possono creare altri.
+* La selezione **Configura** in Sagre ora spiega che sceglie l'edizione da amministrare, mentre **Attiva** cambia il menu operativo degli operatori.
+
+## - 2026-12-04 (Profili di stampa)
+* Aggiunti i profili Interno ed Esterno per ogni edizione: le comande interne non includono header/footer; il profilo pubblico permette di configurare entrambi i testi.
+* La configurazione dei profili viene copiata insieme alle altre impostazioni quando si duplica un'edizione.
+
+## - 2026-12-04 (Layout operatore PC e tablet)
+
+* Aggiunta al login la scelta della visualizzazione PC o tablet/smartphone, memorizzata sul dispositivo e modificabile durante l'uso.
+* La vista tablet/smartphone usa controlli touch più ampi e un carrello apribile dalla barra fissa inferiore.
+* Nella vista tablet/smartphone sconti e omaggi sono raccolti in un pulsante richiudibile che indica lo sconto attivo.
+
+## - 2026-12-04 (Sagre ed edizioni indipendenti)
+
+* L'amministratore può creare una nuova edizione vuota oppure scegliere di duplicare menu, variazioni, reparti, stampanti e categorie; le giacenze vengono azzerate quando si copia.
+* Aggiunta la creazione e modifica delle categorie per configurare da zero un'edizione senza copia.
+* Aggiunti il pulsante **Configura** e l'eliminazione con conferma per le sagre non attive; la sagra attiva e l'ultima sagra vengono protette.
+* Può scegliere un'edizione da gestire e attivarne una sola. L'attivazione modifica il menu visibile a tutti gli operatori e l'edizione a cui sono associati i nuovi ordini.
+* Articoli, categorie, reparti, stampanti, giacenze e statistiche sono isolati tramite `event_id`; utenti e PIN rimangono condivisi.
+* Il cambio di sagra avvisa i client collegati e svuota i carrelli aperti; lo schema multiedizione è definito direttamente in `server/src/db/init.sql` senza migrazione dei dati di test.
+
+## - 2026-12-04 (Statistiche admin)
+
+* Attivata la dashboard statistiche prevista dall'AF con filtri combinabili per serata, fascia temporale e uno o più operatori, aggiornamento live dopo nuovi ordini.
+* Aggiunti KPI economici, distinzione tra incassi contanti/POS e importi non pagati, sconti per tipologia, coperti, ordini e scontrino medio.
+* Il venduto è raggruppato per categoria, articolo e variazione, con quantità, valore lordo e giacenza attuale; ordini annullati esclusi.
+* Implementati stampa termica dei totali e ticket di chiusura turno con conteggio, sconti/omaggi e contanti per operatore.
+
 ## - 2026-12-04 (Stampanti per reparto e CSV listino)
 
 * Le stampanti hanno una configurazione dedicata in tabella `printers`; ogni reparto seleziona una stampante configurata tramite `printer_id`.

@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Edit3, Trash2, UserRound, X } from 'lucide-react';
+import { Check, Edit3, Tag, Trash2, UserRound, X } from 'lucide-react';
+import { AdminEditDialog } from './AdminEditDialog';
 
 type Role = 'ADMIN' | 'OPERATOR' | 'KITCHEN';
 interface UserRecord { id: number; name: string; role: Role; is_active: boolean; created_at: string; }
 interface UserForm { name: string; pinCode: string; role: Role; is_active: boolean; }
+interface UserCategory { id: number; name: string; is_enabled: boolean; }
 const emptyForm: UserForm = { name: '', pinCode: '', role: 'OPERATOR', is_active: true };
 const roleLabels: Record<Role, string> = { ADMIN: 'Amministratore', OPERATOR: 'Operatore', KITCHEN: 'Reparto / Cucina' };
 
-export function AdminUsersView({ token, currentUserId, onAuthExpired }: { token: string; currentUserId: number; onAuthExpired: () => void }) {
+export function AdminUsersView({ token, currentUserId, eventId, eventName, onAuthExpired }: { token: string; currentUserId: number; eventId: number | null; eventName: string; onAuthExpired: () => void }) {
   const [users, setUsers] = useState<UserRecord[]>([]);
   const [form, setForm] = useState<UserForm>(emptyForm);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -15,6 +17,9 @@ export function AdminUsersView({ token, currentUserId, onAuthExpired }: { token:
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [categoryTarget, setCategoryTarget] = useState<UserRecord | null>(null);
+  const [categoryAccess, setCategoryAccess] = useState<UserCategory[]>([]);
+  const [categorySaving, setCategorySaving] = useState(false);
   const headers = useMemo(() => ({ Authorization: `Bearer ${token}` }), [token]);
 
   const load = async () => {
@@ -39,7 +44,6 @@ export function AdminUsersView({ token, currentUserId, onAuthExpired }: { token:
     setEditingId(user.id);
     setForm({ name: user.name, pinCode: '', role: user.role, is_active: user.is_active });
     setError(''); setNotice('');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const save = async (event: React.FormEvent) => {
@@ -91,6 +95,45 @@ export function AdminUsersView({ token, currentUserId, onAuthExpired }: { token:
     } catch (err) { setError(err instanceof Error ? err.message : 'Errore di connessione.'); }
   };
 
+  const openCategories = async (user: UserRecord) => {
+    if (!eventId) { setError('Seleziona prima una sagra dalla sezione Sagre.'); return; }
+    setError(''); setNotice(''); setCategoryTarget(user); setCategoryAccess([]);
+    try {
+      const response = await fetch(`/api/admin/users/${user.id}/categories?eventId=${eventId}`, { headers });
+      const data = await response.json();
+      if (response.status === 403) onAuthExpired();
+      if (!response.ok) throw new Error(data.error || 'Impossibile caricare le categorie.');
+      setCategoryAccess(data.categories || []);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Errore di connessione.'); }
+  };
+
+  const saveCategories = async () => {
+    if (!categoryTarget || !eventId) return;
+    setCategorySaving(true); setError('');
+    try {
+      const enabledCategoryIds = categoryAccess.filter((category) => category.is_enabled).map((category) => category.id);
+      const restricted = enabledCategoryIds.length !== categoryAccess.length;
+      const response = await fetch(`/api/admin/users/${categoryTarget.id}/categories?eventId=${eventId}`, {
+        method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restricted, enabledCategoryIds }),
+      });
+      const data = response.status === 204 ? null : await response.json();
+      if (response.status === 403) onAuthExpired();
+      if (!response.ok) throw new Error(data?.error || 'Salvataggio categorie non riuscito.');
+      setCategoryTarget(null); setNotice(`Categorie aggiornate per ${categoryTarget.name} · ${eventName}.`);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Errore di connessione.'); }
+    finally { setCategorySaving(false); }
+  };
+
+  const userFields = (editing: boolean) => <>
+    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+      <label className="text-sm font-semibold text-slate-700">Nome<input required maxLength={80} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-base" /></label>
+      <label className="text-sm font-semibold text-slate-700">{editing ? 'Nuovo PIN (opzionale)' : 'PIN a 4 cifre'}<input required={!editing} inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={form.pinCode} onChange={(e) => setForm({ ...form, pinCode: e.target.value.replace(/\D/g, '').slice(0, 4) })} placeholder={editing ? 'Lascia vuoto per mantenerlo' : 'es. 1234'} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-base" /></label>
+      <label className="text-sm font-semibold text-slate-700">Tipologia<select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5 text-base">{Object.entries(roleLabels).map(([role, label]) => <option key={role} value={role}>{label}</option>)}</select></label>
+      <label className="flex items-center gap-2 self-end rounded-lg bg-slate-50 p-3 text-sm font-semibold text-slate-700"><input type="checkbox" checked={form.is_active} onChange={(e) => setForm({ ...form, is_active: e.target.checked })} className="h-5 w-5"/> Accesso attivo</label>
+    </div>
+  </>;
+
   return (
     <main className="p-4 md:p-6 max-w-6xl mx-auto w-full space-y-5">
       <header>
@@ -99,30 +142,12 @@ export function AdminUsersView({ token, currentUserId, onAuthExpired }: { token:
       </header>
 
       <form onSubmit={save} className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 md:p-6 space-y-4">
-        <div className="flex items-center justify-between">
-          <h3 className="font-bold text-lg">{editingId ? 'Modifica utente' : 'Nuovo utente'}</h3>
-          {editingId && <button type="button" onClick={reset} className="text-slate-500 flex items-center gap-1"><X size={18}/> Annulla</button>}
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-          <label className="text-sm font-semibold text-slate-700">Nome
-            <input required maxLength={80} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-base" />
-          </label>
-          <label className="text-sm font-semibold text-slate-700">{editingId ? 'Nuovo PIN (opzionale)' : 'PIN a 4 cifre'}
-            <input required={!editingId} inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={form.pinCode} onChange={(e) => setForm({ ...form, pinCode: e.target.value.replace(/\D/g, '').slice(0, 4) })} placeholder={editingId ? 'Lascia vuoto per mantenerlo' : 'es. 1234'} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-base" />
-          </label>
-          <label className="text-sm font-semibold text-slate-700">Tipologia
-            <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5 text-base">
-              {Object.entries(roleLabels).map(([role, label]) => <option key={role} value={role}>{label}</option>)}
-            </select>
-          </label>
-          <label className="flex items-center gap-2 self-end rounded-lg bg-slate-50 p-3 text-sm font-semibold text-slate-700">
-            <input type="checkbox" checked={form.is_active} onChange={(e) => setForm({ ...form, is_active: e.target.checked })} className="h-5 w-5"/> Accesso attivo
-          </label>
-        </div>
+        <h3 className="font-bold text-lg">Nuovo utente</h3>
+        {userFields(false)}
         {error && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">{error}</p>}
         {notice && <p role="status" className="rounded-lg bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">{notice}</p>}
         <button disabled={saving} className="rounded-xl bg-blue-700 px-5 py-3 font-bold text-white disabled:opacity-50 flex items-center gap-2">
-          <Check size={18}/>{saving ? 'Salvataggio…' : editingId ? 'Salva modifiche' : 'Crea utente'}
+          <Check size={18}/>{saving ? 'Salvataggio…' : 'Crea utente'}
         </button>
       </form>
 
@@ -140,6 +165,7 @@ export function AdminUsersView({ token, currentUserId, onAuthExpired }: { token:
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
+                  {user.role !== 'ADMIN' && <button type="button" disabled={!eventId} onClick={() => void openCategories(user)} title={!eventId ? 'Seleziona una sagra dalla sezione Sagre.' : `Categorie disponibili in ${eventName}`} className="rounded-lg border border-blue-200 px-3 py-2 font-semibold text-blue-800 flex items-center gap-2 disabled:opacity-40"><Tag size={16}/> Categorie</button>}
                   <button type="button" onClick={() => edit(user)} className="rounded-lg border border-slate-300 px-3 py-2 font-semibold flex items-center gap-2"><Edit3 size={16}/> Modifica</button>
                   <button type="button" onClick={() => void toggleActive(user)} disabled={user.id === currentUserId} className={`rounded-lg px-3 py-2 font-semibold disabled:opacity-40 ${user.is_active ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-800'}`}>{user.is_active ? 'Disattiva' : 'Riattiva'}</button>
                   <button type="button" onClick={() => void remove(user)} disabled={user.id === currentUserId} className="rounded-lg bg-red-50 px-3 py-2 font-semibold text-red-800 flex items-center gap-2 disabled:opacity-40"><Trash2 size={16}/> Cancella</button>
@@ -149,6 +175,20 @@ export function AdminUsersView({ token, currentUserId, onAuthExpired }: { token:
           </div>
         )}
       </section>
+      {editingId && <AdminEditDialog title={`Modifica utente · ${form.name}`} saving={saving} onClose={reset} onSubmit={save}>
+        {userFields(true)}{error && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">{error}</p>}
+      </AdminEditDialog>}
+      {categoryTarget && <div role="dialog" aria-modal="true" aria-labelledby="user-categories-title" onClick={(event) => { if (event.target === event.currentTarget && !categorySaving) setCategoryTarget(null); }} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+        <section className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl">
+          <div className="flex items-start justify-between gap-3"><div><h3 id="user-categories-title" className="text-xl font-extrabold">Categorie per {categoryTarget.name}</h3><p className="mt-1 text-sm text-slate-500">Edizione: {eventName}</p></div><button type="button" disabled={categorySaving} onClick={() => setCategoryTarget(null)} aria-label="Chiudi" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={20}/></button></div>
+          <p className="my-4 text-sm text-slate-600">Seleziona le categorie che questo utente può vedere e inserire negli ordini. Se sono tutte selezionate, resterà abilitato anche alle nuove categorie aggiunte in seguito.</p>
+          <div className="max-h-[50vh] space-y-2 overflow-y-auto rounded-xl border border-slate-200 p-3">
+            {categoryAccess.length ? categoryAccess.map((category) => <label key={category.id} className="flex cursor-pointer items-center gap-3 rounded-lg p-2 hover:bg-slate-50"><input type="checkbox" checked={category.is_enabled} onChange={(e) => setCategoryAccess((current) => current.map((item) => item.id === category.id ? { ...item, is_enabled: e.target.checked } : item))} className="h-5 w-5"/><span className="font-medium">{category.name}</span></label>) : <p className="p-2 text-sm text-slate-500">Nessuna categoria disponibile per questa edizione.</p>}
+          </div>
+          {error && <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+          <div className="mt-5 flex justify-end gap-2"><button type="button" disabled={categorySaving} onClick={() => setCategoryTarget(null)} className="rounded-lg border px-4 py-2.5 font-semibold">Annulla</button><button type="button" disabled={categorySaving} onClick={() => void saveCategories()} className="rounded-lg bg-blue-700 px-4 py-2.5 font-bold text-white disabled:opacity-50">{categorySaving ? 'Salvataggio…' : 'Salva categorie'}</button></div>
+        </section>
+      </div>}
     </main>
   );
 }

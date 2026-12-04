@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Lock, User, Delete, ShieldCheck } from 'lucide-react';
+import { Lock, User, Delete, ShieldCheck, Monitor, TabletSmartphone } from 'lucide-react';
 import { useOrderStore, type UserRole } from '../store/useOrderStore';
 
 interface UserProfile {
@@ -16,6 +16,8 @@ export function LoginView() {
   const [loading, setLoading] = useState(false);
 
   const loginUser = useOrderStore((s) => s.loginUser);
+  const displayMode = useOrderStore((s) => s.displayMode);
+  const setDisplayMode = useOrderStore((s) => s.setDisplayMode);
 
   useEffect(() => {
     fetch('/api/users')
@@ -69,6 +71,15 @@ export function LoginView() {
   return (
     <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4">
       <div className="bg-white rounded-2xl shadow-2xl max-w-4xl w-full grid grid-cols-1 md:grid-cols-12 overflow-hidden">
+        <div className="md:col-span-12 p-4 pb-0">
+          <p className="mb-2 text-sm font-bold text-slate-600">Scegli la visualizzazione di questo dispositivo</p>
+          <div className="grid grid-cols-2 gap-2">
+            {([
+              { id: 'PC' as const, label: 'PC', Icon: Monitor },
+              { id: 'MOBILE' as const, label: 'Tablet / smartphone', Icon: TabletSmartphone },
+            ]).map(({ id, label, Icon }) => <button key={id} type="button" aria-pressed={displayMode === id} onClick={() => setDisplayMode(id)} className={`flex min-h-12 items-center justify-center gap-2 rounded-xl border-2 px-3 py-2 font-bold transition-colors ${displayMode === id ? 'border-blue-600 bg-blue-50 text-blue-800' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}><Icon size={19}/>{label}</button>)}
+          </div>
+        </div>
         {/* SELEZIONE PROFILO */}
         <div className="md:col-span-6 bg-slate-50 p-6 border-b md:border-b-0 md:border-r border-slate-200 flex flex-col">
           <div className="mb-4">
