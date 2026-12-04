@@ -10,9 +10,11 @@ DROP VIEW IF EXISTS v_order_financial_summary CASCADE;
 DROP TABLE IF EXISTS print_jobs CASCADE;
 DROP TABLE IF EXISTS order_items CASCADE;
 DROP TABLE IF EXISTS orders CASCADE;
+DROP TABLE IF EXISTS product_variations CASCADE;
 DROP TABLE IF EXISTS products CASCADE;
 DROP TABLE IF EXISTS categories CASCADE;
 DROP TABLE IF EXISTS departments CASCADE;
+DROP TABLE IF EXISTS printers CASCADE;
 DROP TABLE IF EXISTS users CASCADE;
 DROP TABLE IF EXISTS events CASCADE;
 
@@ -42,19 +44,28 @@ CREATE TABLE users (
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
 );
 
--- 1.3 Reparti e Stampanti Termiche LAN (es. Custom Kube / Q3X / TL80)
-CREATE TABLE departments (
+-- 1.3 Stampanti Termiche LAN (es. Custom Kube / Q3X / TL80)
+CREATE TABLE printers (
     id SERIAL PRIMARY KEY,
     name VARCHAR(50) NOT NULL,
     printer_ip VARCHAR(15) NOT NULL,
     printer_port INTEGER NOT NULL DEFAULT 9100,
     codepage_byte INTEGER NOT NULL DEFAULT 19, -- 19 = 0x13 (CP858 per € e accenti su Custom)
     enable_buzzer BOOLEAN NOT NULL DEFAULT TRUE, -- Cicalino acustico su stampanti Custom
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    CONSTRAINT uq_printers_name UNIQUE (name)
+);
+
+-- 1.4 Reparti collegati a una stampante configurata
+CREATE TABLE departments (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(50) NOT NULL,
+    printer_id INTEGER NOT NULL REFERENCES printers(id) ON DELETE RESTRICT,
     print_covers BOOLEAN NOT NULL DEFAULT FALSE, -- TRUE per Bar/Sala (per preparare i bicchieri)
     is_active BOOLEAN NOT NULL DEFAULT TRUE
 );
 
--- 1.4 Categorie Menu
+-- 1.5 Categorie Menu
 CREATE TABLE categories (
     id SERIAL PRIMARY KEY,
     name VARCHAR(50) NOT NULL,
@@ -63,7 +74,7 @@ CREATE TABLE categories (
     is_beverage BOOLEAN NOT NULL DEFAULT FALSE -- TRUE per applicare "OMAGGIO BERE"
 );
 
--- 1.5 Prodotti e Giacenze
+-- 1.6 Prodotti e Giacenze
 CREATE TABLE products (
     id SERIAL PRIMARY KEY,
     category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
@@ -72,16 +83,27 @@ CREATE TABLE products (
     price NUMERIC(10, 2) NOT NULL CHECK (price >= 0),
     track_stock BOOLEAN NOT NULL DEFAULT FALSE,
     stock_qty INTEGER NOT NULL DEFAULT 0 CHECK (stock_qty >= 0),
-    quick_notes JSONB NOT NULL DEFAULT '[]'::jsonb,
     sort_order INTEGER NOT NULL DEFAULT 0,
     is_active BOOLEAN NOT NULL DEFAULT TRUE
 );
 
--- 1.6 Testata Ordini
+-- 1.7 Variazioni configurabili per articolo
+CREATE TABLE product_variations (
+    id SERIAL PRIMARY KEY,
+    product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+    name VARCHAR(150) NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX uq_product_variations_name ON product_variations (product_id, lower(btrim(name)));
+
+-- 1.8 Testata Ordini
 CREATE TABLE orders (
     id SERIAL PRIMARY KEY,
     event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE RESTRICT,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     daily_number INTEGER NOT NULL,
     table_number VARCHAR(20) NOT NULL,
     customer_name VARCHAR(80) NOT NULL,
@@ -104,7 +126,7 @@ CREATE TABLE orders (
     CONSTRAINT uq_event_daily_number UNIQUE (event_id, daily_number)
 );
 
--- 1.7 Righe Dettaglio Ordine
+-- 1.9 Righe Dettaglio Ordine
 CREATE TABLE order_items (
     id SERIAL PRIMARY KEY,
     order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
@@ -114,11 +136,11 @@ CREATE TABLE order_items (
     unit_price NUMERIC(10, 2) NOT NULL CHECK (unit_price >= 0),
     quantity INTEGER NOT NULL CHECK (quantity >= 1),
     is_beverage BOOLEAN NOT NULL DEFAULT FALSE,
-    notes VARCHAR(150),
+    variation_id INTEGER REFERENCES product_variations(id) ON DELETE RESTRICT,
     kds_status VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (kds_status IN ('PENDING', 'DONE'))
 );
 
--- 1.8 Coda e Log di Stampa (per Ristampe e Audit)
+-- 1.10 Coda e Log di Stampa (per Ristampe e Audit)
 CREATE TABLE print_jobs (
     id SERIAL PRIMARY KEY,
     order_id INTEGER REFERENCES orders(id) ON DELETE CASCADE, -- NULL se stampa report amministrativo
@@ -143,6 +165,7 @@ CREATE INDEX idx_orders_created_at ON orders(created_at);
 CREATE INDEX idx_orders_status ON orders(status);
 CREATE INDEX idx_order_items_order_id ON order_items(order_id);
 CREATE INDEX idx_order_items_product_id ON order_items(product_id);
+CREATE INDEX idx_order_items_variation_id ON order_items(variation_id);
 CREATE INDEX idx_print_jobs_status ON print_jobs(status) WHERE status IN ('PENDING', 'FAILED');
 
 -- ============================================================================
@@ -191,13 +214,19 @@ INSERT INTO users (name, pin_code, role) VALUES
 ('Luca (Palmare 3)', '3333', 'OPERATOR'),
 ('Monitor Cucina', '9999', 'KITCHEN');
 
--- 4.3 Reparti e Stampanti Custom LAN
-INSERT INTO departments (name, printer_ip, printer_port, codepage_byte, enable_buzzer, print_covers) VALUES 
-('Cucina', '192.168.1.201', 9100, 19, TRUE, FALSE),
-('Griglia', '192.168.1.202', 9100, 19, TRUE, FALSE),
-('Bar', '192.168.1.203', 9100, 19, TRUE, TRUE); -- Bar stampa sempre i COPERTI in grande
+-- 4.3 Stampanti Custom LAN
+INSERT INTO printers (name, printer_ip, printer_port, codepage_byte, enable_buzzer) VALUES
+('Stampante Cucina', '192.168.1.201', 9100, 19, TRUE),
+('Stampante Griglia', '192.168.1.202', 9100, 19, TRUE),
+('Stampante Bar', '192.168.1.203', 9100, 19, TRUE);
 
--- 4.4 Categorie Menu
+-- 4.4 Reparti e stampante associata
+INSERT INTO departments (name, printer_id, print_covers) VALUES
+('Cucina', 1, FALSE),
+('Griglia', 2, FALSE),
+('Bar', 3, TRUE); -- Bar stampa sempre i COPERTI in grande
+
+-- 4.5 Categorie Menu
 INSERT INTO categories (name, color_hex, sort_order, is_beverage) VALUES 
 ('Primi Piatti', '#EF4444', 1, FALSE),   -- Rosso
 ('Secondi & Griglia', '#F97316', 2, FALSE), -- Arancione
@@ -205,21 +234,32 @@ INSERT INTO categories (name, color_hex, sort_order, is_beverage) VALUES
 ('Bevande & Bar', '#3B82F6', 4, TRUE),   -- Blu (is_beverage = TRUE per Omaggio Bere)
 ('Dolci & Caffè', '#A855F7', 5, FALSE);  -- Viola
 
--- 4.5 Prodotti Menu (con Giacenze e Note Rapide JSONB)
-INSERT INTO products (category_id, department_id, name, price, track_stock, stock_qty, quick_notes, sort_order) VALUES 
+-- 4.6 Prodotti Menu
+INSERT INTO products (category_id, department_id, name, price, track_stock, stock_qty, sort_order) VALUES
 -- Primi (Cat 1 -> Reparto 1 Cucina)
-(1, 1, 'Tagliatelle al Ragù', 8.50, TRUE, 120, '["Senza formaggio", "Porzione abbondante", "Da asporto"]', 1),
-(1, 1, 'Gnocchi al Pomodoro', 7.50, TRUE, 80, '["Senza formaggio", "In bianco"]', 2),
-(1, 1, 'Lasagne al Forno', 9.00, TRUE, 50, '["Ben calda", "Da asporto"]', 3),
+(1, 1, 'Tagliatelle al Ragù', 8.50, TRUE, 120, 1),
+(1, 1, 'Gnocchi al Pomodoro', 7.50, TRUE, 80, 2),
+(1, 1, 'Lasagne al Forno', 9.00, TRUE, 50, 3),
 
 -- Secondi (Cat 2 -> Reparto 2 Griglia)
-(2, 2, 'Grigliata Mista', 13.00, TRUE, 90, '["Ben cotta", "Senza salsiccia", "Senza costine"]', 1),
-(2, 2, 'Tagliata di Manzo', 15.00, TRUE, 40, '["Al sangue", "Media cottura", "Ben cotta", "Rucola e grana"]', 2),
-(2, 2, 'Panino con Salamella', 6.00, FALSE, 0, '["Con cipolla", "Senza cipolla", "Con peperoni", "Ketchup/Maio"]', 3),
+(2, 2, 'Grigliata Mista', 13.00, TRUE, 90, 1),
+(2, 2, 'Tagliata di Manzo', 15.00, TRUE, 40, 2),
+(2, 2, 'Panino con Salamella', 6.00, FALSE, 0, 3),
 
 -- Contorni (Cat 3 -> Reparto 1 Cucina)
-(3, 1, 'Patatine Fritte', 4.00, FALSE, 0, '["Senza sale", "Bustine maionese", "Bustine ketchup"]', 1),
-(3, 1, 'Insalata Mista', 3.50, FALSE, 0, '["Condita", "Scondita"]', 2),
+(3, 1, 'Patatine Fritte', 4.00, FALSE, 0, 1),
+(3, 1, 'Insalata Mista', 3.50, FALSE, 0, 2),
 
 -- Bevande (Cat 4 -> Reparto 3 Bar - is_beverage = TRUE)
-(4, 3, 'Acqua Naturale 1L', 1.50, FALSE, 0, '["Ambiente", "Fresca"]', 1),
+(4, 3, 'Acqua Naturale 1L', 1.50, FALSE, 0, 1);
+
+INSERT INTO product_variations (product_id, name, sort_order) VALUES
+(1, 'Senza formaggio', 1), (1, 'Porzione abbondante', 2), (1, 'Da asporto', 3),
+(2, 'Senza formaggio', 1), (2, 'In bianco', 2),
+(3, 'Ben calda', 1), (3, 'Da asporto', 2),
+(4, 'Ben cotta', 1), (4, 'Senza salsiccia', 2), (4, 'Senza costine', 3),
+(5, 'Al sangue', 1), (5, 'Media cottura', 2), (5, 'Ben cotta', 3), (5, 'Rucola e grana', 4),
+(6, 'Con cipolla', 1), (6, 'Senza cipolla', 2), (6, 'Con peperoni', 3), (6, 'Ketchup/Maio', 4),
+(7, 'Senza sale', 1), (7, 'Bustine maionese', 2), (7, 'Bustine ketchup', 3),
+(8, 'Condita', 1), (8, 'Scondita', 2),
+(9, 'Fresca', 1), (9, 'Fuori frigo', 2);

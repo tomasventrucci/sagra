@@ -35,18 +35,21 @@ Questo file fornisce il contesto architetturale, funzionale e tecnico del proget
 ---
 
 ## 4. Mappa dei File Attuali
-* `server/src/db/init.sql`: Schema SQL completo (8 tabelle, indici, vista `v_order_financial_summary`, dati seed).
+* `server/src/db/init.sql`: Schema SQL completo con `printers` separata da `departments` (`printer_id`), tabella `product_variations` collegata a `products` e `order_items.variation_id` indicizzato per le statistiche future.
 * `server/src/db/index.ts`: Pool di connessione PostgreSQL (`pg`) con caricamento esplicito di `server/.env` (porta container `5435` / `5432`).
 * `server/src/services/customPrinter.ts`: Driver TCP ESC/POS per stampanti Custom (codepage `CP858`, buzzer, taglio parziale).
 * `server/src/services/orderService.ts`: Transazione creazione ordine, calcolo sconti, split comande per reparto e invio stampe.
-* `server/src/server.ts`: Server Express 5 + Socket.io (`GET /api/users`, `POST /api/auth/login`, `GET /api/menu`, `GET /api/orders/my`, `POST /api/orders`) + erogazione statica `client/dist` (`/{*splat}`).
+* `server/src/server.ts`: Server Express 5 + Socket.io (`GET /api/users`, `POST /api/auth/login`, `GET /api/menu`, API admin articoli/reparti/stampanti/utenti, `GET /api/orders/my`, `POST /api/orders`) + erogazione statica `client/dist` (`/{*splat}`).
 * `client/src/store/useOrderStore.ts`: Stato globale sessione utente (`loginUser`/`logoutUser`), ordine in corso persistente su `localStorage` e calcolo totali/sconti client-side.
 * `client/src/components/LoginView.tsx`: Schermata selezione profilo operatore e tastierino PIN a 4 cifre con invio automatico.
 * `client/src/components/TableHeader.tsx`: Input tavolo, cliente e contatore coperti (bicchieri).
-* `client/src/components/CartSidebar.tsx`: Riepilogo ordine, note cucina, selettore sconti/omaggi, metodo pagamento e invio.
+* `client/src/components/CartSidebar.tsx`: Riepilogo ordine, variazioni per riga/porzione, selettore sconti/omaggi, metodo pagamento e invio.
 * `client/src/components/PosView.tsx`: Vista principale cassa/palmare con tab categorie e griglia prodotti.
 * `client/src/components/HistoryView.tsx`: Vista "I Miei Ordini" filtrata per operatore loggato.
-* `client/src/App.tsx`: Layout principale, protezione accesso tramite `LoginView`, navigazione tab, logout rapido e listener WebSocket (`stock:updated`, `print:failed`).
+* `client/src/components/AdminProductsView.tsx`: Gestione admin degli articoli: creazione, modifica, ricerca, visibilità, giacenze e variazioni selezionabili nel carrello.
+* `client/src/components/AdminUsersView.tsx`: Gestione admin degli utenti, PIN, ruoli, attivazione e cancellazione.
+* `client/src/components/AdminPrintersView.tsx`: Configurazione LAN delle stampanti e export CSV stampanti.
+* `client/src/App.tsx`: Instrada i profili `ADMIN` in un pannello di configurazione dedicato (Articoli, Stampanti, Utenti, Statistiche), senza viste Cassa o Storico; mantiene la navigazione POS per gli operatori.
 
 ---
 
@@ -60,6 +63,7 @@ Questo file fornisce il contesto architetturale, funzionale e tecnico del proget
    * Filtri combinabili per evento/fascia oraria e selezione multipla operatori (checkbox).
    * Tabella venduto per singolo articolo e ripartizione incassi/sconti (`GET /api/reports/summary`).
    * Stampa su rotolo 80mm Custom dei report **Totali Attuali** e **Chiusura Turno Operatore/i** (`POST /api/reports/print`).
-   * Gestione menu, rifornimento giacenze live (`PATCH /api/products/:id/stock`) e apertura/chiusura serata.
+   * ~~Gestione articoli del menu~~ *(implementata: `AdminProductsView.tsx`, API `/api/admin/products`)*.
+   * Rifornimento giacenze live (`PATCH /api/products/:id/stock`) e apertura/chiusura serata.
 4. **KDS Reparto (`/kds/:departmentId`):** Monitor web opzionale per cucina/bar.
 

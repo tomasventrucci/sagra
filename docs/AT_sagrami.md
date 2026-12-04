@@ -67,15 +67,26 @@ CREATE TABLE products (
     price NUMERIC(10, 2) NOT NULL,
     track_stock BOOLEAN DEFAULT FALSE,
     stock_qty INTEGER DEFAULT 0, -- Porzioni disponibili
-    quick_notes JSONB DEFAULT '[]'::jsonb, -- es. ["Ben cotta", "Senza cipolla"]
     is_active BOOLEAN DEFAULT TRUE
 );
 
--- 6. Testata Ordini
+-- 6. Variazioni associate agli articoli
+CREATE TABLE product_variations (
+    id SERIAL PRIMARY KEY,
+    product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+    name VARCHAR(150) NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX uq_product_variations_name ON product_variations (product_id, lower(btrim(name)));
+
+-- 7. Testata Ordini
 CREATE TABLE orders (
     id SERIAL PRIMARY KEY,
     event_id INTEGER REFERENCES events(id) NOT NULL,
-    user_id INTEGER REFERENCES users(id) NOT NULL, -- Operatore che ha preso l'ordine
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE NOT NULL, -- L'ordine di test viene rimosso cancellando l'utente
     daily_number INTEGER NOT NULL, -- Progressivo giornaliero (#1, #2...)
     table_number VARCHAR(20) NOT NULL,
     customer_name VARCHAR(80) NOT NULL,
@@ -96,7 +107,7 @@ CREATE TABLE orders (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
--- 7. Righe Dettaglio Ordine
+-- 8. Righe Dettaglio Ordine
 CREATE TABLE order_items (
     id SERIAL PRIMARY KEY,
     order_id INTEGER REFERENCES orders(id) ON DELETE CASCADE,
@@ -106,11 +117,11 @@ CREATE TABLE order_items (
     unit_price NUMERIC(10, 2) NOT NULL, -- Snapshot del prezzo
     quantity INTEGER NOT NULL,
     is_beverage BOOLEAN NOT NULL DEFAULT FALSE, -- Snapshot per ricalcoli report
-    notes VARCHAR(150),
+    variation_id INTEGER REFERENCES product_variations(id) ON DELETE RESTRICT,
     kds_status VARCHAR(20) DEFAULT 'PENDING' CHECK (kds_status IN ('PENDING', 'DONE'))
 );
 
--- 8. Coda e Log di Stampa (per Ristampe e Audit)
+-- 9. Coda e Log di Stampa (per Ristampe e Audit)
 CREATE TABLE print_jobs (
     id SERIAL PRIMARY KEY,
     order_id INTEGER REFERENCES orders(id) ON DELETE CASCADE,
@@ -125,6 +136,7 @@ CREATE TABLE print_jobs (
 CREATE INDEX idx_orders_event_user ON orders(event_id, user_id);
 CREATE INDEX idx_orders_created_at ON orders(created_at);
 CREATE INDEX idx_order_items_order_id ON order_items(order_id);
+CREATE INDEX idx_order_items_variation_id ON order_items(variation_id);
 ```
 
 > Usa il codice con cautela.
@@ -228,7 +240,7 @@ Ordine #104 | Op: Giulia | 20:15
 2x Acqua Naturale 1L
 3x Birra Media
 1x Coca Cola
-   >> NOTE: Con ghiaccio e limone
+   >> VARIAZIONE: Fuori frigo
 [CARATTERE NORMALE]
 ================================================
 ```
@@ -274,6 +286,13 @@ Metodo: CONTANTI
 | GET | `/api/orders/my` | Operatore | Storico ordini dell'operatore loggato per l'evento attivo + totali cassa personale. |
 | POST | `/api/orders/:id/reprint` | Operatore | Ristampa le comande di un ordine marcandole come `*** RISTAMPA ***`. |
 | PATCH | `/api/products/:id/stock` | Admin | Rifornimento rapido giacenze durante la serata (+10, +20 porzioni). |
+| GET | `/api/admin/menu` | Admin | Elenca categorie, reparti e tutti gli articoli, inclusi quelli nascosti. Richiede sessione admin. |
+| POST | `/api/admin/products` | Admin | Crea un articolo con prezzo, categoria, reparto, giacenza, variazioni e visibilità. |
+| PUT | `/api/admin/products/:id` | Admin | Modifica un articolo; la disattivazione lo nasconde senza cancellarlo dallo storico. |
+| GET / POST / PUT | `/api/admin/printers[/:id]` | Admin | Elenca, configura e modifica stampanti LAN; impedisce di disattivare una stampante usata da reparti attivi. |
+| POST / PUT | `/api/admin/departments[/:id]` | Admin | Crea o modifica reparto, associandolo a `printer_id` e scegliendo la stampa coperti. |
+| GET | `/api/admin/users` | Admin | Elenca utenti e tipologie senza esporre i PIN. |
+| POST / PUT / DELETE | `/api/admin/users[/:id]` | Admin | Crea, modifica (PIN opzionale), disattiva o cancella un utente. La cancellazione rimuove anche i relativi ordini di test (`ON DELETE CASCADE`). |
 | GET | `/api/reports/summary` | Admin | Calcola KPI, venduto per articolo e incassi. Query params: `?eventId=1&userIds=2,5,8&from=...&to=...` |
 | POST | `/api/reports/print` | Admin | Formatta e invia alla stampante termica selezionata il report Totali Attuali o Chiusura Turno Operatore/i. |
 
@@ -282,6 +301,15 @@ Metodo: CONTANTI
 - `stock:updated` (Server -> Client): Aggiorna istantaneamente il badge delle porzioni rimaste su tutti i tablet connessi.
 - `order:created` (Server -> KDS / Admin): Invia il nuovo ordine ai monitor cucina e aggiorna la dashboard statistiche live.
 - `print:failed` (Server -> Client): Avvisa immediatamente il tablet o la cassa centrale se una stampante LAN è offline o ha finito la carta, permettendo la ristampa immediata.
+- `menu:updated` (Server -> Client): Richiede ai palmari connessi di ricaricare il menu dopo una modifica admin.
+
+### CSV listino e configurazione stampanti
+
+Il listino si esporta/importa dal pannello Articoli in CSV UTF-8 con BOM. Le colonne sono `id_articolo,nome,prezzo,categoria,reparto,attivo,gestisci_giacenza,giacenza,variazioni_json`; categoria e reparto sono risolti per nome. L'ID aiuta ad aggiornare lo stesso articolo, mentre se non esiste si abbina per nome e categoria oppure si crea un nuovo articolo. Variazioni è un array JSON serializzato in una cella CSV.
+
+Categorie, reparti e stampanti hanno esportazioni CSV distinte. Per un ripristino completo si configurano prima le categorie, stampanti e reparti, quindi si importa il listino; l'import CSV attualmente è previsto per gli articoli.
+
+Le variazioni sono record in `product_variations`, esposti dall'API come oggetti con ID e nome. Le righe d'ordine salvano `variation_id`, che supporta le future statistiche per variazione. I dati iniziali si creano direttamente da `init.sql`, che reinizializza il database e inserisce i seed.
 
 ## 5. Architettura Frontend (React Browser-First)
 
@@ -291,11 +319,12 @@ Metodo: CONTANTI
 - `/pos` (Vista Operatore / Cassa Fissa):
   - Header fisso: Badge tavolo, nome cliente, selettore coperti (- 4 +), stato connessione WebSocket (pallino verde/rosso).
   - Corpo centrale: Tab categorie colorate + griglia pulsanti prodotti touch-friendly.
-  - Drawer / Pannello Carrello: Lista righe, modale note rapide, selettore Sconto / Omaggio (Omaggio Bere, Omaggio Totale, Sconto %), calcolo resto e pulsante "Conferma e Stampa".
+  - Drawer / Pannello Carrello: Lista righe, assegnazione variazione per porzione con divisione automatica delle quantità in righe separate, selettore Sconto / Omaggio e pulsante "Conferma e Stampa".
 - `/my-orders` (Storico Operatore): Lista card degli ordini presi, riepilogo contante nel borsello a fine turno, tasti "Ristampa" e "Aggiungi al Tavolo".
 - `/kds/:departmentId` (Monitor Reparto): Schermata a colonne per cucina/bar con timer di attesa e tocco singolo per completare i piatti.
 - `/admin/*` (Pannello Amministratore):
   - Gestione Menu, Giacenze Live e Configurazione IP Stampanti.
+  - La gestione degli articoli permette creazione, modifica, ricerca e nascondi/riattiva; richiede una sessione admin generata dal login PIN.
   - Dashboard Report: Checkbox multi-selezione operatori, filtri orari, tabelle venduto per articolo e pulsanti di stampa diretta su rotolo 80mm.
 
 ### 5.2 Ottimizzazioni Browser Mobile (Android & iPad) e Resilienza

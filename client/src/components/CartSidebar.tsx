@@ -17,6 +17,7 @@ const DISCOUNT_OPTIONS: { type: DiscountType; label: string }[] = [
 
 export function CartSidebar({ onOrderSuccess, onOrderError }: Props) {
   const [loading, setLoading] = useState(false);
+  const [editingItem, setEditingItem] = useState<{ productId: number; variationId: number | null; variationName: string } | null>(null);
   const store = useOrderStore();
   const totals = store.getTotals();
 
@@ -47,7 +48,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError }: Props) {
           items: store.items.map((i) => ({
             productId: i.product.id,
             quantity: i.quantity,
-            notes: i.notes,
+            variationId: i.variationId,
           })),
         }),
       });
@@ -71,7 +72,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError }: Props) {
           <h2 className="font-bold text-base">Riepilogo Comanda</h2>
           {store.items.length > 0 && (
             <button
-              onClick={store.clearOrder}
+              onClick={() => { store.clearOrder(); setEditingItem(null); }}
               className="text-xs text-red-600 font-semibold flex items-center gap-1"
             >
               <Trash2 size={14} /> Svuota
@@ -85,20 +86,23 @@ export function CartSidebar({ onOrderSuccess, onOrderError }: Props) {
           </p>
         ) : (
           <div className="space-y-2 max-h-[300px] overflow-y-auto pr-1">
-            {store.items.map(({ product, quantity, notes }) => (
-              <div key={product.id} className="border rounded-lg p-2 bg-slate-50">
+            {store.items.map(({ product, quantity, variationId, variationName }) => (
+              <div key={`${product.id}:${variationId ?? 'none'}`} className="border rounded-lg p-2 bg-slate-50">
                 <div className="flex items-center justify-between">
-                  <span className="font-bold text-sm">{product.name}</span>
+                  <button type="button" disabled={!product.variations?.length} onClick={() => setEditingItem({ productId: product.id, variationId, variationName })} className="text-left font-bold text-sm underline decoration-dotted underline-offset-2 disabled:no-underline disabled:text-slate-600">
+                    {product.name}
+                    <span className="block text-xs font-medium text-blue-700">{variationName || (product.variations?.length ? 'Tocca per aggiungere una variazione' : 'Nessuna variazione')}</span>
+                  </button>
                   <div className="flex items-center gap-2">
                     <button
-                      onClick={() => store.updateQty(product.id, -1)}
+                      onClick={() => store.updateQty(product.id, variationId, -1)}
                       className="w-7 h-7 bg-white border rounded font-bold"
                     >
                       -
                     </button>
                     <span className="font-bold w-5 text-center">{quantity}</span>
                     <button
-                      onClick={() => store.updateQty(product.id, 1)}
+                      onClick={() => store.updateQty(product.id, variationId, 1)}
                       className="w-7 h-7 bg-white border rounded font-bold"
                     >
                       +
@@ -108,13 +112,6 @@ export function CartSidebar({ onOrderSuccess, onOrderError }: Props) {
                     </span>
                   </div>
                 </div>
-                <input
-                  type="text"
-                  placeholder="Note cucina (es. ben cotta, senza cipolla)..."
-                  value={notes}
-                  onChange={(e) => store.updateNotes(product.id, e.target.value)}
-                  className="mt-1.5 w-full text-base sm:text-xs px-2 py-1 bg-white border rounded outline-none focus:border-blue-500"
-                />
               </div>
             ))}
           </div>
@@ -217,6 +214,31 @@ export function CartSidebar({ onOrderSuccess, onOrderError }: Props) {
           {loading ? 'INVIO IN CORSO...' : 'CONFERMA E STAMPA COMANDA'}
         </button>
       </div>
+
+      {editingItem && (() => {
+        const item = store.items.find((line) => line.product.id === editingItem.productId && line.variationId === editingItem.variationId);
+        if (!item) return null;
+        const variations = item.product.variations ?? [];
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/50 p-4 flex items-center justify-center" onClick={() => setEditingItem(null)}>
+            <section role="dialog" aria-modal="true" aria-labelledby="variation-dialog-title" onClick={(event) => event.stopPropagation()} className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl">
+              <h3 id="variation-dialog-title" className="text-lg font-extrabold">Variazione · {item.product.name}</h3>
+              <p className="mt-1 text-sm text-slate-500">Scegli una variazione per una porzione. Le quantità restanti rimangono su questa riga.</p>
+              {variations.length ? <div className="mt-4 grid grid-cols-1 gap-2">
+                {[{ label: 'Senza variazione', id: null as number | null, name: '' }, ...variations.map((value) => ({ label: value.name, id: value.id, name: value.name }))].map((option) => (
+                  <button key={option.id ?? 'none'} type="button" disabled={option.id === editingItem.variationId} onClick={() => {
+                    store.moveOneToVariation(item.product.id, editingItem.variationId, option.id, option.name);
+                    setEditingItem(null);
+                  }} className={`rounded-xl border px-4 py-3 text-left font-semibold ${option.id === editingItem.variationId ? 'border-blue-300 bg-blue-50 text-blue-800' : 'border-slate-200 hover:bg-slate-50'}`}>
+                    {option.label}{option.id === editingItem.variationId ? ' · attuale' : ''}
+                  </button>
+                ))}
+              </div> : <p className="mt-4 rounded-lg bg-slate-50 p-3 text-sm text-slate-600">Questo articolo non ha variazioni configurate.</p>}
+              <button type="button" onClick={() => setEditingItem(null)} className="mt-4 w-full rounded-xl bg-slate-900 px-4 py-3 font-bold text-white">Chiudi</button>
+            </section>
+          </div>
+        );
+      })()}
     </div>
   );
 }

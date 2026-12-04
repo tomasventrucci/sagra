@@ -29,12 +29,16 @@ L'accesso al sistema avviene tramite selezione rapida del profilo e inserimento 
 ### 3.1 Modulo Configurazione e Anagrafiche (Admin)
 * **Gestione Eventi / Serate:** Possibilità di aprire e chiudere singole sessioni di lavoro (es. "Venerdì Sera", "Domenica Pranzo") per mantenere separati i conteggi pur conservando lo storico generale della sagra.
 * **Gestione Categorie e Reparti:**
+  * Ogni reparto sceglie una stampante già configurata; il reparto conserva l'opzione di stampa coperti, mentre IP, porta, code page e cicalino appartengono alla stampante.
+  * Il listino completo è importabile ed esportabile in CSV. Per portare la configurazione su un altro database si esportano anche reparti e stampanti; gli articoli fanno riferimento a categoria e reparto tramite nome nel CSV.
   * Creazione di categorie di menu (es. Primi, Secondi, Contorni, Bevande, Dolci) con assegnazione di un **colore identificativo** e di un flag **"Categoria Bere/Bar"** (necessario per il calcolo automatico dell'Omaggio Bere).
-  * Creazione dei reparti di produzione (es. Cucina, Griglia, Bar) e associazione univoca all'**indirizzo IP della stampante termica LAN** dedicata.
-* **Anagrafica Prodotti e Varianti:**
+  * Creazione e modifica dei reparti di produzione (es. Cucina, Griglia, Bar), con configurazione dell'**indirizzo IP e porta della stampante termica LAN**, stampa coperti e cicalino.
+* **Gestione Utenti:** Creazione, modifica, cancellazione e disattivazione degli utenti; ogni profilo ha nome, PIN a 4 cifre e tipologia (Amministratore, Operatore, Reparto/Cucina).
+* **Anagrafica Prodotti e Variazioni:**
   * Inserimento di nome piatto, prezzo unitario, categoria, reparto di stampa e stato (attivo/nascosto).
+  * Possibilità di nascondere e riattivare un articolo senza cancellarlo, così lo storico degli ordini conserva i riferimenti al prodotto.
   * **Gestione Giacenze (Contapezzi):** Flag per attivare il conteggio porzioni disponibili. L'admin imposta la quantità iniziale e può aggiungere rifornimenti "al volo" durante il servizio.
-  * **Note Rapide / Modificatori:** Configurazione di varianti predefinite per singolo piatto (es. *Ben cotta*, *Senza cipolla*, *Senza glutine*, *Da asporto*) selezionabili con un tocco.
+  * **Variazioni:** Configurazione delle variazioni selezionabili per singolo articolo (es. *Fresca*, *Fuori frigo*, *Ben cotta*, *Senza cipolla*). Nel carrello l'operatore assegna una variazione a una porzione; se la riga contiene più porzioni, la quantità viene divisa in righe distinte per variazione.
 * **Permessi Sconti:** Possibilità per l'admin di abilitare l'uso degli sconti direttamente agli operatori o richiedere l'inserimento del PIN Amministratore per convalidarli.
 
 ### 3.2 Modulo Presa Ordine al Tavolo e Gestione Sconti (Operatore)
@@ -46,7 +50,7 @@ Interfaccia ottimizzata per l'uso mobile con una mano tra i tavoli.
   * **Numero Coperti:** Selettore rapido (`+` / `-` o tasti numerici `1-10`). Questo dato è operativo: serve al reparto Bar/Sala per preparare immediatamente il numero corretto di bicchieri, posate e caraffe.
 * **Composizione Comanda (Carrello):**
   * Griglia prodotti divisa per categorie cromatiche con indicazione in tempo reale delle porzioni rimaste e disabilitazione automatica dei prodotti esauriti (giacenza = 0).
-  * Riepilogo ordine con tasti rapidi `+` / `-`, eliminazione riga e applicazione note rapide o testo libero per singolo piatto.
+  * Riepilogo ordine con tasti rapidi `+` / `-`, eliminazione riga e assegnazione delle variazioni per singola porzione. Se una quantità viene suddivisa tra variazioni diverse, ogni gruppo appare su una riga distinta.
 * **Applicazione Sconti e Omaggi:**
   * Nel riepilogo ordine è presente la funzione **"Sconto / Omaggio"** con 3 modalità selezionabili (mutuamente esclusive per singolo ordine, con campo opzionale "Note/Motivo sconto", es. *Staff*, *Musicisti*):
     1. **Omaggio Bere:** Applica uno sconto del **100%** esclusivamente sugli articoli appartenenti alle categorie contrassegnate come *Bere/Bar*. Gli articoli food restano a prezzo pieno.

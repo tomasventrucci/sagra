@@ -50,7 +50,7 @@ export function LoginView() {
           setError(data.error || 'PIN non valido');
           setPin('');
         } else {
-          loginUser(data.user.id, data.user.name, data.user.role);
+          loginUser(data.user.id, data.user.name, data.user.role, data.token);
         }
       } catch {
         setError('Errore di connessione al server.');

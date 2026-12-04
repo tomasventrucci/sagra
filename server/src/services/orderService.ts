@@ -4,7 +4,7 @@ import { CUSTOM_CMD, buildCustomTicketBuffer, sendToCustomPrinter } from './cust
 export interface OrderItemInput {
   productId: number;
   quantity: number;
-  notes?: string;
+  variationId?: number | null;
 }
 
 export interface CreateOrderInput {
@@ -43,17 +43,33 @@ export async function createOrderTransaction(input: CreateOrderInput, io: any) {
     for (const item of input.items) {
       const prodRes = await client.query(
         `SELECT p.id, p.name, p.price, p.track_stock, p.stock_qty, p.department_id,
-                c.is_beverage, d.name AS dept_name, d.printer_ip, d.printer_port, 
-                d.codepage_byte, d.enable_buzzer, d.print_covers
+                c.is_beverage, d.name AS dept_name, pr.printer_ip, pr.printer_port,
+                pr.codepage_byte, pr.enable_buzzer, d.print_covers
          FROM products p
          JOIN categories c ON p.category_id = c.id
          JOIN departments d ON p.department_id = d.id
+         JOIN printers pr ON pr.id = d.printer_id
          WHERE p.id = $1 FOR UPDATE OF p`,
         [item.productId]
       );
 
       if (prodRes.rowCount === 0) throw new Error(`Prodotto ID ${item.productId} non trovato.`);
       const prod = prodRes.rows[0];
+
+      if (!Number.isInteger(item.quantity) || item.quantity < 1) throw new Error(`Quantità non valida per: ${prod.name}`);
+      let variationId: number | null = null;
+      let variationName = '';
+      if (item.variationId !== undefined && item.variationId !== null) {
+        if (!Number.isInteger(item.variationId) || item.variationId <= 0) throw new Error(`Variazione non valida per: ${prod.name}`);
+        const variationRes = await client.query(
+          `SELECT id, name FROM product_variations
+           WHERE id = $1 AND product_id = $2 AND is_active = TRUE FOR SHARE`,
+          [item.variationId, prod.id]
+        );
+        if (!variationRes.rowCount) throw new Error(`Variazione non valida per: ${prod.name}`);
+        variationId = variationRes.rows[0].id;
+        variationName = variationRes.rows[0].name;
+      }
 
       if (prod.track_stock && prod.stock_qty < item.quantity) {
         throw new Error(`Giacenza esaurita per: ${prod.name} (rimasti: ${prod.stock_qty})`);
@@ -69,7 +85,7 @@ export async function createOrderTransaction(input: CreateOrderInput, io: any) {
       grossTotal += lineTotal;
       if (prod.is_beverage) beverageTotal += lineTotal;
 
-      processedItems.push({ ...prod, quantity: item.quantity, notes: item.notes || '' });
+      processedItems.push({ ...prod, quantity: item.quantity, variationId, variationName });
     }
 
     // 4. Calcolo Sconto
@@ -117,9 +133,10 @@ export async function createOrderTransaction(input: CreateOrderInput, io: any) {
 
     for (const item of processedItems) {
       await client.query(
-        `INSERT INTO order_items (order_id, product_id, department_id, product_name, unit_price, quantity, is_beverage, notes)
+        `INSERT INTO order_items (order_id, product_id, department_id, product_name, unit_price, quantity,
+          is_beverage, variation_id)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-        [orderId, item.id, item.department_id, item.name, item.price, item.quantity, item.is_beverage, item.notes]
+        [orderId, item.id, item.department_id, item.name, item.price, item.quantity, item.is_beverage, item.variationId]
       );
 
       if (!itemsByDept.has(item.department_id)) itemsByDept.set(item.department_id, []);
@@ -144,8 +161,8 @@ export async function createOrderTransaction(input: CreateOrderInput, io: any) {
 
       for (const it of deptItems) {
         ticket += `${CUSTOM_CMD.DOUBLE_HEIGHT}${CUSTOM_CMD.BOLD_ON}${it.quantity}x ${it.name}${CUSTOM_CMD.BOLD_OFF}${CUSTOM_CMD.NORMAL_SIZE}\n`;
-        if (it.notes) {
-          ticket += `   >> NOTE: ${it.notes}\n`;
+        if (it.variationName) {
+          ticket += `   >> VARIAZIONE: ${it.variationName}\n`;
         }
       }
 

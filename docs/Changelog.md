@@ -2,6 +2,43 @@
 
 Tutte le modifiche rilevanti, le scelte architetturali e i moduli implementati nel progetto sono documentati in questo file.
 
+## - 2026-12-04 (Stampanti per reparto e CSV listino)
+
+* Le stampanti hanno una configurazione dedicata in tabella `printers`; ogni reparto seleziona una stampante configurata tramite `printer_id`.
+* La sezione Stampanti permette creazione, modifica e disattivazione; non si disattiva una stampante assegnata a reparti attivi.
+* Il listino si esporta e importa in CSV con riferimenti per nome a categoria e reparto e variazioni in JSON; categorie, reparti e stampanti si esportano separatamente per il ripristino completo della configurazione.
+* Lo schema aggiornato è in `server/src/db/init.sql`; non è prevista migrazione dei dati di test.
+
+## - 2026-12-04 (Schede Reparti e Gestione Utenti)
+
+* La gestione articoli è organizzata nelle schede **Reparti**, **Nuovo articolo** e **Listino**. Reparti permette di creare e modificare destinazione IP/porta stampante, stampa coperti e cicalino.
+* La sezione Utenti ora supporta creazione, modifica di nome/PIN/ruolo, attivazione, disattivazione e cancellazione.
+* `DELETE /api/admin/users/:id` elimina anche gli ordini collegati tramite `ON DELETE CASCADE`, coerentemente con il database di test.
+
+## - 2026-12-04 (Variazioni per articolo)
+
+* Sostituite le note rapide configurabili con l'elenco di variazioni per articolo (es. Fresca, Fuori frigo).
+* L'operatore può toccare la riga nel carrello e assegnare una variazione a una porzione; la quantità residua resta sulla riga originale e viene creata/accorpata una riga per la variazione scelta.
+* Il backend valida le variazioni rispetto a quelle configurate e le stampa esplicitamente come `VARIAZIONE` sui ticket di reparto.
+* Normalizzate le variazioni nella tabella `product_variations`, collegata a `products`; `order_items.variation_id` permette le statistiche per variazione. Lo schema è definito direttamente in `server/src/db/init.sql` senza migrazione dei dati esistenti.
+
+## - 2026-12-03 (Menu dedicato Amministrazione)
+
+* I profili `ADMIN` entrano in un pannello separato e non visualizzano Cassa né I Miei Ordini.
+* Aggiunte le voci Articoli, Stampanti, Utenti e Statistiche. Articoli è operativo; le altre sezioni mostrano chiaramente che sono in sviluppo.
+* Gli operatori mantengono le proprie viste Cassa e I Miei Ordini.
+
+## - 2026-12-03 (Gestione articoli menu - Admin)
+
+### Nuove Funzionalità
+* **Gestione articoli:** Aggiunta vista admin per creare e modificare articoli con nome, prezzo, categoria, reparto, giacenza controllata, note rapide e visibilità.
+* **Ricerca e visibilità:** Aggiunta ricerca nel listino e filtro per includere gli articoli nascosti. Nascondi/riattiva conserva i riferimenti storici degli ordini.
+* **Aggiornamento palmari:** Dopo una modifica admin il backend emette `menu:updated` e i client ricaricano il menu.
+* **Sessione admin:** Il login PIN emette un token casuale richiesto dalle API di gestione articoli; il server verifica il ruolo collegato alla sessione.
+
+### API
+* Aggiunti `GET /api/admin/menu`, `POST /api/admin/products` e `PUT /api/admin/products/:id` con validazione dei campi e accesso admin.
+
 ## - 2026-12-03 (Autenticazione PIN & Setup Ambiente Locale)
 
 ### Nuove Funzionalità

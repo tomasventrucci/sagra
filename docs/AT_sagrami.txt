@@ -65,15 +65,25 @@ CREATE TABLE products (
     price NUMERIC(10, 2) NOT NULL,
     track_stock BOOLEAN DEFAULT FALSE,
     stock_qty INTEGER DEFAULT 0, -- Porzioni disponibili
-    quick_notes JSONB DEFAULT '[]'::jsonb, -- es. ["Ben cotta", "Senza cipolla"]
     is_active BOOLEAN DEFAULT TRUE
 );
 
--- 6. Testata Ordini
+-- 6. Variazioni configurabili per articolo
+CREATE TABLE product_variations (
+    id SERIAL PRIMARY KEY,
+    product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+    name VARCHAR(150) NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX uq_product_variations_name ON product_variations (product_id, lower(btrim(name)));
+
+-- 7. Testata Ordini
 CREATE TABLE orders (
     id SERIAL PRIMARY KEY,
     event_id INTEGER REFERENCES events(id) NOT NULL,
-    user_id INTEGER REFERENCES users(id) NOT NULL, -- Operatore che ha preso l'ordine
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE NOT NULL, -- L'ordine di test viene rimosso cancellando l'utente
     daily_number INTEGER NOT NULL, -- Progressivo giornaliero (#1, #2...)
     table_number VARCHAR(20) NOT NULL,
     customer_name VARCHAR(80) NOT NULL,
@@ -94,7 +104,7 @@ CREATE TABLE orders (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
--- 7. Righe Dettaglio Ordine
+-- 8. Righe Dettaglio Ordine
 CREATE TABLE order_items (
     id SERIAL PRIMARY KEY,
     order_id INTEGER REFERENCES orders(id) ON DELETE CASCADE,
@@ -104,7 +114,7 @@ CREATE TABLE order_items (
     unit_price NUMERIC(10, 2) NOT NULL, -- Snapshot del prezzo
     quantity INTEGER NOT NULL,
     is_beverage BOOLEAN NOT NULL DEFAULT FALSE, -- Snapshot per ricalcoli report
-    notes VARCHAR(150),
+    variation_id INTEGER REFERENCES product_variations(id) ON DELETE RESTRICT,
     kds_status VARCHAR(20) DEFAULT 'PENDING' CHECK (kds_status IN ('PENDING', 'DONE'))
 );
 
@@ -123,6 +133,7 @@ CREATE TABLE print_jobs (
 CREATE INDEX idx_orders_event_user ON orders(event_id, user_id);
 CREATE INDEX idx_orders_created_at ON orders(created_at);
 CREATE INDEX idx_order_items_order_id ON order_items(order_id);
+CREATE INDEX idx_order_items_variation_id ON order_items(variation_id);
 Usa il codice con cautela.
 
 3. Logica Critica Lato Backend (Node.js)
@@ -304,7 +315,7 @@ POST	/api/reports/print	Admin	Formatta e invia alla stampante termica selezionat
 • /pos (Vista Operatore / Cassa Fissa):
 	• Header fisso: Badge tavolo, nome cliente, selettore coperti (- 4 +), stato connessione WebSocket (pallino verde/rosso).
 	• Corpo centrale: Tab categorie colorate + griglia pulsanti prodotti touch-friendly.
-	• Drawer / Pannello Carrello: Lista righe, modale note rapide, selettore Sconto / Omaggio (Omaggio Bere, Omaggio Totale, Sconto %), calcolo resto e pulsante "Conferma e Stampa".
+	• Drawer / Pannello Carrello: Lista righe, assegnazione variazione per porzione con divisione automatica delle quantità in righe separate, selettore Sconto / Omaggio e pulsante "Conferma e Stampa".
 • /my-orders (Storico Operatore): Lista card degli ordini presi, riepilogo contante nel borsello a fine turno, tasti "Ristampa" e "Aggiungi al Tavolo".
 • /kds/:departmentId (Monitor Reparto): Schermata a colonne per cucina/bar con timer di attesa e tocco singolo per completare i piatti.
 • /admin/* (Pannello Amministratore):
