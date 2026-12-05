@@ -12,6 +12,26 @@ async function createOrderTransaction(input, io) {
         if (eventRes.rowCount === 0)
             throw new Error('Nessuna serata attiva configurata.');
         const eventId = eventRes.rows[0].id;
+        if (!Number.isInteger(input.orderModeId) || input.orderModeId <= 0)
+            throw new Error('Seleziona una modalità d’ordine.');
+        const modeResult = await client.query(`SELECT m.* FROM order_modes m
+      JOIN user_order_modes a ON a.event_id=m.event_id AND a.order_mode_id=m.id AND a.user_id=$2
+      WHERE m.event_id=$1 AND m.id=$3 AND m.is_active=TRUE`, [eventId, input.userId, input.orderModeId]);
+        if (!modeResult.rowCount)
+            throw new Error('Non sei abilitato a usare questa modalità d’ordine.');
+        const orderMode = modeResult.rows[0];
+        const tableNumber = orderMode.requires_table ? input.tableNumber?.trim() || null : null;
+        const customerName = orderMode.requires_customer ? input.customerName?.trim() || null : null;
+        const covers = orderMode.requires_covers ? input.covers : 0;
+        const pickupCode = orderMode.requires_pager ? input.pickupCode?.trim() || null : null;
+        if (orderMode.requires_table && (!tableNumber || !/^\d{1,20}$/.test(tableNumber)))
+            throw new Error('Inserisci un numero del tavolo valido.');
+        if (orderMode.requires_customer && (!customerName || customerName.length > 80))
+            throw new Error('Inserisci un nome cliente valido (massimo 80 caratteri).');
+        if (orderMode.requires_covers && (!Number.isInteger(covers) || covers < 0))
+            throw new Error('Inserisci un numero di coperti valido (zero o superiore).');
+        if (orderMode.requires_pager && (!pickupCode || !/^\d{1,12}$/.test(pickupCode)))
+            throw new Error('Inserisci un numero cercapersone valido, composto da 1 a 12 cifre.');
         const categorySettings = await client.query('SELECT restrict_to_assigned FROM user_category_settings WHERE event_id=$1 AND user_id=$2', [eventId, input.userId]);
         const restrictCategories = Boolean(categorySettings.rows[0]?.restrict_to_assigned);
         const allowedCategoryIds = restrictCategories ? new Set((await client.query('SELECT category_id FROM user_category_permissions WHERE event_id=$1 AND user_id=$2', [eventId, input.userId])).rows.map((row) => Number(row.category_id))) : null;
@@ -85,11 +105,11 @@ async function createOrderTransaction(input, io) {
         const dailyNumber = numRes.rows[0].next_num;
         // 6. Inserimento Testata Ordine
         const orderRes = await client.query(`INSERT INTO orders (
-        event_id, user_id, daily_number, table_number, customer_name, covers,
+        event_id, user_id, order_mode_id, order_mode_name, pickup_code, daily_number, table_number, customer_name, covers,
         gross_total, discount_type, discount_percentage, discount_amount, discount_reason,
         net_total, payment_method, status
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'SENT') RETURNING id, created_at`, [
-            eventId, input.userId, dailyNumber, input.tableNumber, input.customerName, input.covers,
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'SENT') RETURNING id, created_at`, [
+            eventId, input.userId, orderMode.id, orderMode.name, pickupCode, dailyNumber, tableNumber, customerName, covers,
             grossTotal, input.discountType, perc, discountAmount, input.discountReason || null,
             netTotal, input.paymentMethod
         ]);
@@ -114,11 +134,15 @@ async function createOrderTransaction(input, io) {
             const deptInfo = deptItems[0];
             let ticket = `${customPrinter_1.CUSTOM_CMD.ALIGN_CENTER}${customPrinter_1.CUSTOM_CMD.BOLD_ON}=== ${deptInfo.dept_name.toUpperCase()} ===${customPrinter_1.CUSTOM_CMD.BOLD_OFF}\n`;
             ticket += `${customPrinter_1.CUSTOM_CMD.ALIGN_LEFT}${customPrinter_1.CUSTOM_CMD.DOUBLE_SIZE}`;
-            ticket += `TAVOLO: ${input.tableNumber}\n`;
-            ticket += `CLIENTE: ${input.customerName.toUpperCase()}\n`;
-            if (deptInfo.print_covers) {
-                ticket += `COPERTI: ${input.covers}\n`;
-            }
+            ticket += `SERVIZIO: ${orderMode.name.toUpperCase()}\n`;
+            if (tableNumber)
+                ticket += `TAVOLO: ${tableNumber}\n`;
+            if (customerName)
+                ticket += `CLIENTE: ${customerName.toUpperCase()}\n`;
+            if (orderMode.requires_pager && pickupCode)
+                ticket += `CERCAPERSONE: ${pickupCode}\n`;
+            if (deptInfo.print_covers && orderMode.requires_covers)
+                ticket += `COPERTI: ${covers}\n`;
             ticket += `${customPrinter_1.CUSTOM_CMD.NORMAL_SIZE}------------------------------------------------\n`;
             ticket += `Ordine #${dailyNumber} | Op: ${operatorName} | ${timeStr}\n`;
             ticket += `------------------------------------------------\n`;
@@ -142,7 +166,7 @@ async function createOrderTransaction(input, io) {
         // 9. Aggiornamento Real-Time via Socket.io
         if (updatedStocks.length > 0)
             io.emit('stock:updated', updatedStocks);
-        io.emit('order:created', { orderId, dailyNumber, tableNumber: input.tableNumber });
+        io.emit('order:created', { orderId, dailyNumber, tableNumber });
         // 10. Invio asincrono alle stampanti Custom LAN
         for (const job of jobsToPrint) {
             (0, customPrinter_1.sendToCustomPrinter)(job.ip, job.port, job.buffer)

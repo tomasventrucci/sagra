@@ -2,9 +2,53 @@
 
 Tutte le modifiche rilevanti, le scelte architetturali e i moduli implementati nel progetto sono documentati in questo file.
 
+## - 2026-12-05 (Modalità d’ordine configurabili)
+* Introdotte le modalità d’ordine per edizione con requisiti configurabili per tavolo, cliente, coperti e cercapersone.
+* Aggiunti permessi e modalità predefinita per operatore/edizione, gestiti dall’admin; le assegnazioni vengono copiate quando si duplica la configurazione di una sagra.
+* POS e backend applicano i campi richiesti in base alla modalità scelta per il singolo ordine; il cercapersone è numerico e viene salvato e stampato.
+* `covers` ora ammette zero e ha default `0`; tavolo e cliente sono opzionali a livello dati e richiesti solo dalle modalità che li prevedono.
+* Aggiornati `init.sql`, lo script statistiche e le analisi funzionale e tecnica.
+
+## - 2026-12-05 (Compattezza riepilogo carrello PC)
+* Rimosso il divisore sopra il totale e ridotta in modalità PC l'altezza dei controlli Sconti e omaggi, Contanti e POS/Carta.
+
+## - 2026-12-05 (Pannello carrello PC a scorrimento interno)
+* Vincolata al viewport l'altezza del pannello carrello PC; la lista articoli scorre internamente e i comandi di sconto, pagamento e conferma restano visibili.
+* Rimosso il subtotale lordo dal riepilogo; la lista segue automaticamente l'ultima riga aggiunta o modificata.
+
+## - 2026-12-05 (Sezione sconti richiudibile anche su PC)
+* La sezione sconti e omaggi è nascosta inizialmente anche nella visualizzazione PC e si apre tramite il relativo pulsante.
+
+## - 2026-12-05 (Posizione righe con variazione)
+* Quando una singola unità viene spostata su una nuova variazione, la riga creata appare subito dopo la riga di origine nel carrello.
+
+## - 2026-12-04 (Popup dettaglio ordine nello storico)
+* Toccando un ordine nello storico si apre un popup consultativo con le sezioni **Coperti**, **Bere** e **Cibo**, quantità, variazioni e importi delle righe.
+* L'API dello storico restituisce i dettagli articolo e la classificazione bevanda solo per gli ordini dell'operatore autenticato nell'edizione attiva.
+
+## - 2026-12-04 (Storico operatore e ristampa)
+
+### Nuove Funzionalità
+* **Storico avanzato operatore:** Mostra tavolo e cliente in evidenza, con numero ordine secondario, orario, coperti, pagamento e sconti/omaggi; aggiunto il riepilogo personale per la sagra attiva.
+* **Ristampa comande:** Aggiunta l'azione per reinviare i ticket ai reparti con la dicitura `*** RISTAMPA ***`; le copie sono registrate in `print_jobs` come ristampe e gli errori sono segnalati.
+* **Controllo accessi storico e ristampa:** Le API ricavano l'identità dalla sessione e verificano che l'ordine appartenga all'operatore nella sagra attiva.
+
+### Specifiche e Ambito
+* Aggiornata l'AF: lo storico non richiede aggiornamento live; il riepilogo contanti è cumulativo per l'edizione attiva perché non sono ancora modellati i turni.
+* "Aggiungi al Tavolo" resta futuro; quando sviluppato erediterà tavolo, cliente e coperti.
+
+---
+
+## - 2026-12-04 (Applicazione variazioni per quantità)
+* Quando una riga con quantità maggiore di uno riceve una variazione, il carrello chiede se applicarla a tutta la quantità o a una sola unità.
+* L'applicazione singola conserva le unità residue sulla riga originale; l'applicazione completa aggiorna la riga e accorpa eventuali righe con la stessa variazione.
+
+## - 2026-12-04 (Focus campi presa ordine)
+* All'apertura del POS il focus iniziale va al numero tavolo; **Invio/OK** porta in sequenza a Cliente e Coperti.
+
 ## - 2026-12-04 (Dati di test statistiche)
-* Aggiunto `server/src/db/test-statistiche.sql`, che crea un'edizione dimostrativa non attiva con operatori, articoli, variazioni e ordini su più date, pagamenti e sconti.
-* Lo script è rieseguibile senza duplicare gli ordini generati e non modifica l'edizione attiva né invia stampe.
+* Aggiunto `server/src/db/test-statistiche.sql`, che crea un'edizione dimostrativa non attiva con ordini per le statistiche e inserisce tre ordini di oggi nella sagra attiva per provare lo storico.
+* Gli ordini di storico sono assegnati all'operatore demo `TEST Storico - Operatore` (PIN `0000`); lo script è rieseguibile senza duplicarli e non invia stampe.
 
 ## - 2026-12-04 (Export Excel statistiche)
 * L'esportazione della selezione corrente produce un file `.xlsx` con i fogli **Articoli** e **Operatori**.
@@ -139,3 +183,4 @@ Tutte le modifiche rilevanti, le scelte architetturali e i moduli implementati n
 * Configurato `index.html` con viewport anti-zoom per ottimizzazione touch su iPadOS e Android.
 * Creato store `useOrderStore.ts` con persistenza automatica su `localStorage` e calcolo real-time di lordo, sconto e netto.
 * Implementata interfaccia modulare: `TableHeader.tsx`, `PosView.tsx`, `CartSidebar.tsx`, `HistoryView.tsx` e `App.tsx`.
+

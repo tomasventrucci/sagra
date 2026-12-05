@@ -1,8 +1,8 @@
-# Documento di Analisi Tecnica (Rev. 2.0): Software Gestionale per Sagre
+# Documento di Analisi Tecnica (Rev. 2.1): Software Gestionale per Sagre
 
 | Attributo | Dettaglio |
 |---|---|
-| Versione | 2.0 (Server Windows 10 + Cassa Fissa, Accesso Browser Tablet, Sconti/Omaggi, Report Multi-Operatore) |
+| Versione | 2.1 (Modalità d’ordine per edizione, permessi operatore e cercapersone) |
 | Stack Frontend | React 18+ (TypeScript), Vite, Tailwind CSS, Zustand (State + Persist), Socket.io-client |
 | Stack Backend | Node.js (LTS), Express / Fastify, TypeScript, Socket.io, pg (node-postgres) |
 | Database | PostgreSQL 15+ (con supporto transazioni ACID e Row-Level Locking) |
@@ -24,6 +24,14 @@ La tabella `print_profiles` memorizza per ogni edizione profili nominati e modif
 Le restrizioni di menu sono per utente ed edizione: `user_category_settings` abilita la modalità limitata e `user_category_permissions` elenca le categorie permesse. In assenza di una modalità limitata l'utente vede tutte le categorie; gli amministratori vedono sempre il menu completo. Menu e creazione ordine applicano entrambi il controllo.
 
 Per garantire precisione contabile al centesimo, tutti gli importi monetari sono salvati come `NUMERIC(10, 2)`. I prezzi unitari e i flag di categoria vengono copiati nelle righe d'ordine al momento della vendita per preservare l'integrità storica in caso di modifiche future al listino.
+
+### 2.1 Modalità d’ordine e campi condizionali
+
+`order_modes` definisce le modalità della singola edizione e i flag `requires_table`, `requires_customer`, `requires_covers` e `requires_pager`. `user_order_modes` associa modalità abilitate e predefinita a ciascun utente per edizione; un indice parziale garantisce una sola modalità predefinita. Il menu consegna al client solo le modalità attive assegnate alla sessione autenticata e la creazione ordine verifica nuovamente l'associazione lato server.
+
+Gli ordini registrano `order_mode_id`, lo snapshot `order_mode_name` e `pickup_code`. Tavolo e cliente sono nullable perché non richiesti in tutte le modalità; `covers` è intero con default `0` e vincolo `>= 0`. Il cercapersone è memorizzato come testo di sole cifre (1-12) per conservare eventuali zeri iniziali. Ordini e modalità sono collegati anche tramite `event_id`, così il riferimento non può attraversare edizioni; una modalità usata nello storico è disattivabile ma non eliminabile.
+
+La configurazione delle modalità è disponibile all’admin per sagra; l’assegnazione agli operatori è gestita nella scheda Utenti. Le modalità copiate nella creazione di una nuova edizione mantengono anche i permessi e la modalità predefinita dei singoli utenti.
 
 ```sql
 -- 1. Sessioni / Serate della Sagra
@@ -92,10 +100,13 @@ CREATE TABLE orders (
     id SERIAL PRIMARY KEY,
     event_id INTEGER REFERENCES events(id) NOT NULL,
     user_id INTEGER REFERENCES users(id) ON DELETE CASCADE NOT NULL, -- L'ordine di test viene rimosso cancellando l'utente
+    order_mode_id INTEGER NOT NULL,
+    order_mode_name VARCHAR(50) NOT NULL, -- Snapshot della modalità al momento dell'ordine
+    pickup_code VARCHAR(12), -- Codice cercapersone numerico, con zeri iniziali preservati
     daily_number INTEGER NOT NULL, -- Progressivo giornaliero (#1, #2...)
-    table_number VARCHAR(20) NOT NULL,
-    customer_name VARCHAR(80) NOT NULL,
-    covers INTEGER NOT NULL DEFAULT 1,
+    table_number VARCHAR(20), -- Obbligatorio solo quando la modalità lo richiede
+    customer_name VARCHAR(80), -- Obbligatorio solo quando la modalità lo richiede
+    covers INTEGER NOT NULL DEFAULT 0 CHECK (covers >= 0),
 
     -- Gestione Economica e Sconti
     gross_total NUMERIC(10, 2) NOT NULL, -- Totale lordo prima degli sconti
@@ -286,10 +297,10 @@ Metodo: CONTANTI
 | Metodo | Endpoint | Ruolo | Descrizione |
 |---|---|---|---|
 | POST | `/api/auth/login` | Tutti | Login tramite `{ userId, pin }`. Restituisce JWT o token sessione. |
-| GET | `/api/menu` | Tutti | Restituisce categorie, reparti, prodotti e giacenze attuali. |
-| POST | `/api/orders` | Operatore | Crea ordine, applica sconti, scala giacenze e accoda stampe. |
-| GET | `/api/orders/my` | Operatore | Storico ordini dell'operatore loggato per l'evento attivo + totali cassa personale. |
-| POST | `/api/orders/:id/reprint` | Operatore | Ristampa le comande di un ordine marcandole come `*** RISTAMPA ***`. |
+| GET | `/api/menu` | Operatore | Restituisce categorie, reparti, prodotti, giacenze e sole modalità abilitate per l’utente autenticato nell’edizione attiva, inclusa quella predefinita. |
+| POST | `/api/orders` | Operatore | Verifica modalità assegnata e campi richiesti, crea l’ordine, applica sconti, scala giacenze e accoda stampe. |
+| GET | `/api/orders/my` | Operatore | Storico e righe articolo (variazione e classificazione bevanda) dell'operatore ricavato dalla sessione Bearer, limitato all'evento attivo; non accetta un `userId` fornito dal client. |
+| POST | `/api/orders/:id/reprint` | Operatore | Verifica proprietà e sagra attiva, registra una ristampa per ogni ticket di reparto e lo invia con dicitura `*** RISTAMPA ***`; gli esiti sono tracciati in `print_jobs.is_reprint`. |
 | PATCH | `/api/products/:id/stock` | Admin | Rifornimento rapido giacenze durante la serata (+10, +20 porzioni). |
 | GET | `/api/admin/menu` | Admin | Elenca categorie, reparti e tutti gli articoli, inclusi quelli nascosti. Richiede sessione admin. |
 | POST | `/api/admin/products` | Admin | Crea un articolo con prezzo, categoria, reparto, giacenza, variazioni e visibilità; `variation_required` rende obbligatoria la scelta di una variazione attiva. |
@@ -297,6 +308,8 @@ Metodo: CONTANTI
 | GET / POST / PUT / DELETE | `/api/admin/printers[/:id]` | Admin | Gestisce le stampanti LAN e il profilo assegnato; impedisce di disattivare o cancellare una stampante usata da reparti attivi. |
 | GET / POST / PUT / DELETE | `/api/admin/print-profiles[/:id]` | Admin | Elenca, crea, modifica ed elimina profili per edizione; rifiuta l'eliminazione quando il profilo è assegnato a una stampante. |
 | GET / PUT | `/api/admin/users/:id/categories` | Admin | Legge e aggiorna le categorie abilitate per l'utente nell'edizione indicata; categorie e utenti di altre edizioni non sono associabili. |
+| GET / PUT | `/api/admin/users/:id/order-modes` | Admin | Legge e aggiorna modalità consentite e predefinita per l’utente nell’edizione selezionata. |
+| GET / POST / PUT / DELETE | `/api/admin/order-modes[/:id]` | Admin | Gestisce modalità e campi richiesti per l’edizione; impedisce di eliminare una modalità presente nello storico. |
 | POST | `/api/admin/printers/:id/test` | Admin | Invia un ticket di prova ESC/POS alla stampante dell'edizione selezionata e segnala eventuali errori di connessione. |
 | POST / PUT | `/api/admin/departments[/:id]` | Admin | Crea o modifica reparto, associandolo a `printer_id` e scegliendo la stampa coperti. |
 | GET | `/api/admin/users` | Admin | Elenca utenti e tipologie senza esporre i PIN. |
@@ -330,19 +343,23 @@ Le variazioni sono record in `product_variations`, esposti dall'API come oggetti
 
 La dashboard statistiche riceve dal report API le righe venduto separate per variazione. Il frontend le aggrega per articolo come visualizzazione predefinita; il flag **Mostra dettaglio variazioni** visualizza invece le righe separate. L'esportazione produce un file Excel `.xlsx` con i filtri correnti e due fogli: **Articoli**, con il totale coperti, una riga di totale articolo seguita dalle righe delle variazioni vendute, e **Operatori**, con numero ordini, coperti, lordo, sconti/omaggi, contanti, POS, totale incassato e non pagato. L'API `GET /api/admin/reports/summary` restituisce per operatore anche coperti e valore lordo.
 
+Nel carrello, quando si assegna una variazione a una riga con quantità superiore a uno, il client propone di spostare l'intera quantità oppure una sola unità. L'azione singola mantiene la quantità residua sulla riga originale; le righe con lo stesso articolo e la stessa variazione vengono accorpate. Con quantità pari a uno la variazione viene applicata direttamente.
+
 ## 5. Architettura Frontend (React Browser-First)
 
 ### 5.1 Struttura delle Viste (Routing)
 
 - `/login`: Griglia pulsanti con i nomi degli operatori attivi + tastierino numerico PIN a 4 cifre.
 - `/pos` (Vista Operatore / Cassa Fissa):
-  - Header fisso: Badge tavolo, nome cliente, selettore coperti (- 4 +), stato connessione WebSocket (pallino verde/rosso).
+  - Header ordine: selezione delle modalità permesse all’utente; visualizza e richiede solo i campi previsti, incluso il cercapersone con tastierino numerico. Tavolo richiede tavolo/cliente/coperti (default `0` ammesso); Banco non richiede dati aggiuntivi; Asporto richiede il codice numerico cercapersone.
+  - Per Tavolo il focus iniziale va a Tavolo; **Invio/OK** sposta il focus su Cliente e Coperti.
   - Corpo centrale: Tab categorie colorate + griglia pulsanti prodotti touch-friendly.
-  - Drawer / Pannello Carrello: Lista righe, assegnazione variazione per porzione con divisione automatica delle quantità in righe separate, selettore Sconto / Omaggio e pulsante "Conferma e Stampa".
-- `/my-orders` (Storico Operatore): Lista card degli ordini presi, riepilogo contante nel borsello a fine turno, tasti "Ristampa" e "Aggiungi al Tavolo".
+  - Pannello Carrello PC: altezza vincolata al viewport; la lista righe scorre internamente e sconti, pagamento, totale e conferma restano visibili. Su tablet/smartphone il carrello mantiene il drawer scorrevole.
+  - Pannello Carrello: assegnazione variazioni per porzione, selettore Sconto / Omaggio richiudibile e pulsante "Conferma e Stampa".
+- `/my-orders` (Storico Operatore): Storico statico degli ordini della sagra attiva, tavolo e cliente in evidenza, riepilogo cumulativo e ristampa dei ticket di reparto; "Aggiungi al Tavolo" è futuro e precompilerà tavolo, cliente e coperti.
 - `/kds/:departmentId` (Monitor Reparto): Schermata a colonne per cucina/bar con timer di attesa e tocco singolo per completare i piatti.
 - `/admin/*` (Pannello Amministratore):
-  - Gestione Menu, Giacenze Live e Configurazione IP Stampanti.
+  - Gestione Menu, Giacenze Live, Stampanti, Utenti, modalità d’ordine per edizione, requisiti dei campi, assegnazioni e modalità predefinita per operatore.
   - La gestione degli articoli permette creazione, modifica, ricerca e nascondi/riattiva; richiede una sessione admin generata dal login PIN.
   - Dashboard Report: Checkbox multi-selezione operatori, filtri orari, tabelle venduto per articolo e pulsanti di stampa diretta su rotolo 80mm.
 

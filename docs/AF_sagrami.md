@@ -1,8 +1,8 @@
-# Documento di Analisi Funzionale (Rev. 2.0): Software Gestionale per Sagre
+# Documento di Analisi Funzionale (Rev. 2.1): Software Gestionale per Sagre
 
 | Attributo | Dettaglio |
 | :--- | :--- |
-| **Versione** | 2.0 (Presa Ordine al Tavolo, Storico Operatore, Report Multi-Operatore e Sconti/Omaggi) |
+| **Versione** | 2.1 (Modalità d’ordine configurabili e permessi per operatore) |
 | **Stack Target** | React (Frontend) + Node.js (Backend) + PostgreSQL (DB) |
 | **Infrastruttura** | Rete Locale (LAN) Offline-First + Stampanti Termiche ESC/POS 80mm |
 
@@ -46,7 +46,7 @@ L'accesso al sistema avviene tramite selezione rapida del profilo e inserimento 
   * Inserimento di nome piatto, prezzo unitario, categoria, reparto di stampa e stato (attivo/nascosto).
   * Possibilità di nascondere e riattivare un articolo senza cancellarlo, così lo storico degli ordini conserva i riferimenti al prodotto.
   * **Gestione Giacenze (Contapezzi):** Flag per attivare il conteggio porzioni disponibili. L'admin imposta la quantità iniziale e può aggiungere rifornimenti "al volo" durante il servizio.
-  * **Variazioni:** Configurazione delle variazioni selezionabili per singolo articolo (es. *Fresca*, *Fuori frigo*, *Ben cotta*, *Senza cipolla*). Per ogni articolo l'amministratore può attivare separatamente l'opzione **Variazione obbligatoria**; è consentita solo se è configurata almeno una variazione attiva. Quando un operatore seleziona un articolo con questa opzione, deve scegliere una variazione prima che la riga venga aggiunta al carrello. Gli altri articoli mantengono l'aggiunta diretta e la variazione resta facoltativa. Nel carrello l'operatore può assegnare o cambiare variazione per una porzione; se la riga contiene più porzioni, la quantità viene divisa in righe distinte per variazione.
+  * **Variazioni:** Configurazione delle variazioni selezionabili per singolo articolo (es. *Fresca*, *Fuori frigo*, *Ben cotta*, *Senza cipolla*). Per ogni articolo l'amministratore può attivare separatamente l'opzione **Variazione obbligatoria**; è consentita solo se è configurata almeno una variazione attiva. Quando un operatore seleziona un articolo con questa opzione, deve scegliere una variazione prima che la riga venga aggiunta al carrello. Gli altri articoli mantengono l'aggiunta diretta e la variazione resta facoltativa. Nel carrello, se la riga ha più unità, l'operatore sceglie se applicare la variazione a tutta la quantità o a una sola unità; in quest'ultimo caso il sistema crea o aggiorna una riga separata subito sotto la riga di origine e lascia le unità restanti su quest'ultima.
 * **Permessi Sconti:** Possibilità per l'admin di abilitare l'uso degli sconti direttamente agli operatori o richiedere l'inserimento del PIN Amministratore per convalidarli.
 
 ### 3.2 Modulo Presa Ordine al Tavolo e Gestione Sconti (Operatore)
@@ -56,10 +56,11 @@ Interfaccia ottimizzata per l'uso mobile con una mano tra i tavoli.
   * PC mantiene menu e carrello affiancati. Tablet/smartphone usa controlli più grandi e un riepilogo carrello apribile dalla barra fissa in basso.
   * Nella visualizzazione tablet/smartphone la sezione sconti e omaggi è chiusa in un pulsante e si apre su richiesta; se è già applicato uno sconto, il pulsante ne mostra il tipo.
 
-* **Dati Obbligatori di Testata Ordine:** Prima di inviare la comanda, l'operatore compila una maschera rapida contenente:
-  * **Numero Tavolo:** Tastierino numerico rapido o selezione da griglia.
-  * **Nome Cliente:** Campo testo breve (es. "Mario Rossi") per facilitare l'identificazione del cliente al tavolo.
-  * **Numero Coperti:** Selettore rapido (`+` / `-` o tasti numerici `1-10`). Questo dato è operativo: serve al reparto Bar/Sala per preparare immediatamente il numero corretto di bicchieri, posate e caraffe.
+* **Modalità d’ordine per singolo ordine:** L’operatore sceglie la modalità prima della conferma. La modalità predefinita è assegnata dall’admin per utente ed edizione, ma l’operatore può passare a un’altra modalità tra quelle autorizzate per ogni ordine.
+  * **Tavolo:** richiede numero tavolo, nome cliente e coperti. Il numero tavolo apre il tastierino numerico; **Invio/OK** porta in sequenza a Cliente e Coperti. I coperti partono da `0` e accettano qualsiasi intero maggiore o uguale a zero.
+  * **Banco:** non richiede tavolo, cliente o coperti; adatta, per esempio, la vendita di una birra da ritirare direttamente al bar.
+  * **Asporto:** richiede il numero del cercapersone, inseribile solo con cifre (da 1 a 12). Il codice viene salvato nell’ordine e stampato sui ticket dei reparti; l’attivazione della vibrazione richiederà un’integrazione con l’hardware dei cercapersone.
+* **Configurazione modalità e autorizzazioni:** L’admin può creare, modificare, riordinare, disattivare o eliminare modalità nella sagra selezionata e configurare quali tra tavolo, cliente, coperti e cercapersone sono obbligatori. Per ogni utente può autorizzare una o più modalità e sceglierne una come predefinita. Una modalità usata nello storico può essere disattivata ma non eliminata; lo storico conserva il nome della modalità usata. Le modalità non dipendono dalle categorie: uno stesso articolo può essere venduto al tavolo, al banco o da asporto.
 * **Composizione Comanda (Carrello):**
   * Griglia prodotti divisa per categorie cromatiche con indicazione in tempo reale delle porzioni rimaste e disabilitazione automatica dei prodotti esauriti (giacenza = 0). Per gli articoli con variazione obbligatoria, il tocco apre la scelta e non aggiunge l'articolo finché l'operatore non seleziona una variazione.
   * Riepilogo ordine con tasti rapidi `+` / `-`, eliminazione riga e assegnazione delle variazioni per singola porzione. Se una quantità viene suddivisa tra variazioni diverse, ogni gruppo appare su una riga distinta.
@@ -74,24 +75,27 @@ Interfaccia ottimizzata per l'uso mobile con una mano tra i tavoli.
   * **Pagamento al momento:** sia il cameriere al tavolo sia l'addetto alla cassa registrano il pagamento prima di confermare e stampare l'ordine. Non è previsto l'invio di ordini "Da saldare".
   * **Conferma e stampa comanda:** al tavolo vengono stampati i ticket dei soli reparti coinvolti; ciascun reparto consegna al cliente il proprio ticket insieme agli articoli. Alla cassa vengono stampati i ticket dei reparti e, in aggiunta, un unico scontrino riepilogativo **Esterno** sulla stampante dedicata al pubblico.
 
-### 3.3 Modulo Storico Ordini e Chiusura Turno Operatore
+### 3.3 Modulo Storico Ordini e Riepilogo Operatore
 Ogni operatore dispone di una sezione personale ("I Miei Ordini") filtrata automaticamente sul proprio profilo.
 
-* **Lista Cronologica Ordini:** Visualizzazione in tempo reale delle comande prese dall'operatore durante la serata, con dettaglio di: numero ordine, tavolo, nome cliente, numero coperti, orario, eventuale badge sconto/omaggio applicato, importo netto e stato pagamento.
+* **Lista Cronologica Ordini:** Visualizzazione delle comande prese dall'operatore nella sagra attiva, dal più recente. Non è richiesto l'aggiornamento live: mentre consulta lo storico, l'operatore non sta inserendo nuovi ordini. Numero tavolo e nome cliente sono le informazioni visivamente principali; numero ordine è secondario. Sono inoltre mostrati coperti, orario, eventuale badge sconto/omaggio, importo netto e stato pagamento.
+  * Toccando un ordine si apre un popup consultativo diviso in **Coperti**, **Bere** e **Cibo** (tutti gli articoli non classificati come bevande), con quantità, variazioni selezionate e importi delle righe.
 * **Operazioni sugli Ordini Passati:**
   * **Ristampa Comanda:** Invio manuale di una nuova copia alle stampanti di reparto in caso di problemi tecnici (con dicitura automatica `*** RISTAMPA ***`).
-  * **Aggiunta al Tavolo:** Possibilità di creare rapidamente un nuovo ordine collegato a un tavolo già servito, ereditando automaticamente numero tavolo e nome cliente.
-* **Riepilogo Personale Operatore:** Vista sintetica con il totale degli ordini presi, i coperti serviti, il valore degli sconti/omaggi concessi e l'ammontare esatto del **contante netto incassato** che l'operatore deve versare al cassiere capo a fine turno.
+  * **Aggiunta al Tavolo (sviluppo futuro):** Possibilità di creare rapidamente un nuovo ordine collegato a un tavolo già servito. Il nuovo ordine erediterà numero tavolo, nome cliente e numero coperti.
+* **Riepilogo Personale Operatore:** Mostra numero ordini, coperti, valore degli sconti/omaggi e contante netto degli ordini pagati in contanti. In assenza di una gestione dei turni, il riepilogo è cumulativo per l'intera sagra attiva e non rappresenta la chiusura di uno specifico turno.
+
+Lo storico identifica ogni ordine con la modalità usata e, quando presente, il numero del cercapersone.
 
 ### 3.4 Modulo Smistamento Comande e Stampa Termica LAN
 Alla conferma dell'ordine, il sistema elabora e distribuisce i flussi di lavoro in parallelo.
 
 * **Split Automatico per Reparto:** Un singolo ordine viene scomposto in base al reparto di destinazione dei singoli articoli (es. Cucina, Griglia, Bar).
 * **Layout Ticket Reparto (ESC/POS 80mm):**
-  * **Testata ad alta leggibilità (carattere ingrandito):** Numero Tavolo, Nome Cliente, Numero Coperti.
+  * **Testata:** Modalità di servizio e solo i dati previsti dalla modalità (tavolo, cliente, coperti e/o numero cercapersone).
   * **Metadati:** Numero progressivo ordine, nome dell'operatore, data e ora.
   * **Corpo comanda:** Elenco quantità, nome piatto ed eventuali note/varianti evidenziate.
-  * **Regola specifica Coperti:** Il dato `COPERTI` viene sempre stampato in evidenza sul ticket del **Bar/Sala** (per preparare bicchieri e posate) e sullo scontrino riepilogativo.
+  * **Regola specifica Coperti:** Se la modalità richiede i coperti, il dato `COPERTI` viene stampato sul ticket dei reparti configurati con stampa coperti.
 * **Profili e destinazioni di stampa:** Ogni stampante è associata a un profilo **Interno** o **Esterno**. Il profilo Interno produce i ticket di reparto, senza header e footer; i ticket accompagnano gli articoli e sono consegnati al cliente dai singoli reparti. Il profilo Esterno produce lo scontrino riepilogativo destinato al pubblico e permette di configurare header e footer. La configurazione per edizione assegna una stampante a ciascun reparto e una stampante dedicata al riepilogo Esterno.
 * **Dettaglio Sconti sullo Scontrino Riepilogativo:** Se sull'ordine è stato applicato uno sconto o omaggio, lo scontrino cliente/cassa riporta chiaramente: `Totale Lordo`, `Tipo Sconto/Omaggio` (es. *Omaggio Bere*, *Omaggio Totale*, *Sconto 20%*), `Importo Scontato` e `Totale Netto Pagato`.
 * **Avvio delle stampe:** il comando **Conferma e stampa comanda** produce in un'unica operazione i ticket di tutti i reparti interessati. Se l'ordine è gestito alla cassa, lo stesso comando invia anche un solo scontrino riepilogativo Esterno; nel flusso al tavolo non stampa riepiloghi aggiuntivi.

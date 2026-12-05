@@ -6,6 +6,7 @@ type Role = 'ADMIN' | 'OPERATOR' | 'KITCHEN';
 interface UserRecord { id: number; name: string; role: Role; is_active: boolean; created_at: string; }
 interface UserForm { name: string; pinCode: string; role: Role; is_active: boolean; }
 interface UserCategory { id: number; name: string; is_enabled: boolean; }
+interface UserOrderMode { id: number; name: string; is_active: boolean; is_enabled: boolean; is_default: boolean; }
 const emptyForm: UserForm = { name: '', pinCode: '', role: 'OPERATOR', is_active: true };
 const roleLabels: Record<Role, string> = { ADMIN: 'Amministratore', OPERATOR: 'Operatore', KITCHEN: 'Reparto / Cucina' };
 
@@ -20,6 +21,10 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
   const [categoryTarget, setCategoryTarget] = useState<UserRecord | null>(null);
   const [categoryAccess, setCategoryAccess] = useState<UserCategory[]>([]);
   const [categorySaving, setCategorySaving] = useState(false);
+  const [modeTarget, setModeTarget] = useState<UserRecord | null>(null);
+  const [modeAccess, setModeAccess] = useState<UserOrderMode[]>([]);
+  const [defaultModeId, setDefaultModeId] = useState<number | null>(null);
+  const [modeSaving, setModeSaving] = useState(false);
   const headers = useMemo(() => ({ Authorization: `Bearer ${token}` }), [token]);
 
   const load = async () => {
@@ -125,6 +130,38 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
     finally { setCategorySaving(false); }
   };
 
+  const openOrderModes = async (user: UserRecord) => {
+    if (!eventId) { setError('Seleziona prima una sagra dalla sezione Sagre.'); return; }
+    setError(''); setNotice(''); setModeTarget(user); setModeAccess([]); setDefaultModeId(null);
+    try {
+      const response = await fetch(`/api/admin/users/${user.id}/order-modes?eventId=${eventId}`, { headers });
+      const data = await response.json();
+      if (response.status === 403) onAuthExpired();
+      if (!response.ok) throw new Error(data.error || 'Impossibile caricare le modalità.');
+      const modes: UserOrderMode[] = data.modes || [];
+      setModeAccess(modes);
+      setDefaultModeId(modes.find((mode) => mode.is_default)?.id ?? modes.find((mode) => mode.is_enabled)?.id ?? null);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Errore di connessione.'); }
+  };
+
+  const saveOrderModes = async () => {
+    if (!modeTarget || !eventId) return;
+    const enabledModeIds = modeAccess.filter((mode) => mode.is_active && mode.is_enabled).map((mode) => mode.id);
+    if (!enabledModeIds.length || defaultModeId === null || !enabledModeIds.includes(defaultModeId)) { setError('Abilita almeno una modalità e seleziona quella predefinita.'); return; }
+    setModeSaving(true); setError('');
+    try {
+      const response = await fetch(`/api/admin/users/${modeTarget.id}/order-modes?eventId=${eventId}`, {
+        method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabledModeIds, defaultModeId }),
+      });
+      const data = response.status === 204 ? null : await response.json();
+      if (response.status === 403) onAuthExpired();
+      if (!response.ok) throw new Error(data?.error || 'Salvataggio modalità non riuscito.');
+      setModeTarget(null); setNotice(`Modalità aggiornate per ${modeTarget.name} · ${eventName}.`);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Errore di connessione.'); }
+    finally { setModeSaving(false); }
+  };
+
   const userFields = (editing: boolean) => <>
     <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
       <label className="text-sm font-semibold text-slate-700">Nome<input required maxLength={80} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-base" /></label>
@@ -165,7 +202,7 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {user.role !== 'ADMIN' && <button type="button" disabled={!eventId} onClick={() => void openCategories(user)} title={!eventId ? 'Seleziona una sagra dalla sezione Sagre.' : `Categorie disponibili in ${eventName}`} className="rounded-lg border border-blue-200 px-3 py-2 font-semibold text-blue-800 flex items-center gap-2 disabled:opacity-40"><Tag size={16}/> Categorie</button>}
+                  {user.role !== 'ADMIN' && <><button type="button" disabled={!eventId} onClick={() => void openCategories(user)} title={!eventId ? 'Seleziona una sagra dalla sezione Sagre.' : `Categorie disponibili in ${eventName}`} className="rounded-lg border border-blue-200 px-3 py-2 font-semibold text-blue-800 flex items-center gap-2 disabled:opacity-40"><Tag size={16}/> Categorie</button><button type="button" disabled={!eventId} onClick={() => void openOrderModes(user)} title={!eventId ? 'Seleziona una sagra dalla sezione Sagre.' : `Modalità d’ordine disponibili in ${eventName}`} className="rounded-lg border border-violet-200 px-3 py-2 font-semibold text-violet-800 flex items-center gap-2 disabled:opacity-40">Modalità</button></>}
                   <button type="button" onClick={() => edit(user)} className="rounded-lg border border-slate-300 px-3 py-2 font-semibold flex items-center gap-2"><Edit3 size={16}/> Modifica</button>
                   <button type="button" onClick={() => void toggleActive(user)} disabled={user.id === currentUserId} className={`rounded-lg px-3 py-2 font-semibold disabled:opacity-40 ${user.is_active ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-800'}`}>{user.is_active ? 'Disattiva' : 'Riattiva'}</button>
                   <button type="button" onClick={() => void remove(user)} disabled={user.id === currentUserId} className="rounded-lg bg-red-50 px-3 py-2 font-semibold text-red-800 flex items-center gap-2 disabled:opacity-40"><Trash2 size={16}/> Cancella</button>
@@ -187,6 +224,26 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
           </div>
           {error && <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
           <div className="mt-5 flex justify-end gap-2"><button type="button" disabled={categorySaving} onClick={() => setCategoryTarget(null)} className="rounded-lg border px-4 py-2.5 font-semibold">Annulla</button><button type="button" disabled={categorySaving} onClick={() => void saveCategories()} className="rounded-lg bg-blue-700 px-4 py-2.5 font-bold text-white disabled:opacity-50">{categorySaving ? 'Salvataggio…' : 'Salva categorie'}</button></div>
+        </section>
+      </div>}
+      {modeTarget && <div role="dialog" aria-modal="true" aria-labelledby="user-order-modes-title" onClick={(event) => { if (event.target === event.currentTarget && !modeSaving) setModeTarget(null); }} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+        <section className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl">
+          <div className="flex items-start justify-between gap-3"><div><h3 id="user-order-modes-title" className="text-xl font-extrabold">Modalità per {modeTarget.name}</h3><p className="mt-1 text-sm text-slate-500">Edizione: {eventName}</p></div><button type="button" disabled={modeSaving} onClick={() => setModeTarget(null)} aria-label="Chiudi" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={20}/></button></div>
+          <p className="my-4 text-sm text-slate-600">Seleziona i flussi che l’utente può usare. Imposta anche quale viene preselezionato all’apertura della cassa.</p>
+          <div className="max-h-[50vh] space-y-2 overflow-y-auto rounded-xl border border-slate-200 p-3">
+            {modeAccess.length ? modeAccess.map((mode) => <div key={mode.id} className={`flex items-center gap-3 rounded-lg p-2 ${mode.is_active ? 'hover:bg-slate-50' : 'opacity-50'}`}>
+              <input type="checkbox" disabled={!mode.is_active || modeSaving} checked={mode.is_enabled && mode.is_active} onChange={(event) => {
+                const checked = event.target.checked;
+                setModeAccess((current) => current.map((item) => item.id === mode.id ? { ...item, is_enabled: checked } : item));
+                if (checked && defaultModeId === null) setDefaultModeId(mode.id);
+                if (!checked && defaultModeId === mode.id) setDefaultModeId(modeAccess.find((item) => item.id !== mode.id && item.is_active && item.is_enabled)?.id ?? null);
+              }} className="h-5 w-5"/>
+              <span className="min-w-0 flex-1 font-medium">{mode.name}{!mode.is_active && <span className="ml-2 text-xs text-slate-500">Disattivata</span>}</span>
+              <label className="flex shrink-0 items-center gap-1 text-xs font-semibold text-slate-600"><input type="radio" disabled={!mode.is_enabled || !mode.is_active || modeSaving} checked={defaultModeId === mode.id} onChange={() => setDefaultModeId(mode.id)} name="default-order-mode"/> Predefinita</label>
+            </div>) : <p className="p-2 text-sm text-slate-500">Nessuna modalità configurata in questa sagra.</p>}
+          </div>
+          {error && <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+          <div className="mt-5 flex justify-end gap-2"><button type="button" disabled={modeSaving} onClick={() => setModeTarget(null)} className="rounded-lg border px-4 py-2.5 font-semibold">Annulla</button><button type="button" disabled={modeSaving || modeAccess.filter((mode) => mode.is_active && mode.is_enabled).length === 0} onClick={() => void saveOrderModes()} className="rounded-lg bg-blue-700 px-4 py-2.5 font-bold text-white disabled:opacity-50">{modeSaving ? 'Salvataggio…' : 'Salva modalità'}</button></div>
         </section>
       </div>}
     </main>

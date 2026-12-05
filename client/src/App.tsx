@@ -10,9 +10,10 @@ import { AdminUsersView } from './components/AdminUsersView';
 import { AdminPrintersView } from './components/AdminPrintersView';
 import { AdminStatsView } from './components/AdminStatsView';
 import { AdminEventsView } from './components/AdminEventsView';
+import { AdminOrderModesView } from './components/AdminOrderModesView';
 
 export default function App() {
-  const [tab, setTab] = useState<'POS' | 'HISTORY' | 'ADMIN_EVENTS' | 'ADMIN_MENU' | 'ADMIN_PRINTERS' | 'ADMIN_USERS' | 'ADMIN_STATS'>('POS');
+  const [tab, setTab] = useState<'POS' | 'HISTORY' | 'ADMIN_EVENTS' | 'ADMIN_MENU' | 'ADMIN_PRINTERS' | 'ADMIN_USERS' | 'ADMIN_ORDER_MODES' | 'ADMIN_STATS'>('POS');
   const [activeEvent, setActiveEvent] = useState<{ id: number; name: string } | null>(null);
   const [managedEvent, setManagedEvent] = useState<{ id: number; name: string } | null>(null);
   const [operatorEventName, setOperatorEventName] = useState('');
@@ -55,6 +56,7 @@ export default function App() {
         if (orderStore.menuEventId !== null && orderStore.menuEventId !== data.eventId) orderStore.clearOrder();
         else if (orderStore.menuEventId === null && orderStore.items.length > 0) orderStore.clearOrder();
         orderStore.setMenuEventId(data.eventId);
+        orderStore.setOrderModes(data.orderModes || []);
         setOperatorEventName(data.eventName ?? '');
         setCategories(data.categories || []);
         setProducts(data.products || []);
@@ -120,6 +122,7 @@ export default function App() {
                 { id: 'ADMIN_MENU', label: 'Articoli' },
                 { id: 'ADMIN_PRINTERS', label: 'Stampanti' },
                 { id: 'ADMIN_USERS', label: 'Utenti' },
+                { id: 'ADMIN_ORDER_MODES', label: 'Modalità ordine' },
                 { id: 'ADMIN_STATS', label: 'Statistiche' },
               ].map((item) => (
                 <button key={item.id} onClick={() => setTab(item.id as typeof tab)} className={`shrink-0 rounded-xl px-4 py-3 text-left font-semibold transition-colors ${tab === item.id ? 'bg-blue-700 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>
@@ -133,6 +136,8 @@ export default function App() {
               <AdminPrintersView token={store.sessionToken} eventId={managedEvent?.id ?? null} eventName={managedEvent?.name ?? ''} onAuthExpired={store.logoutUser} />
             ) : tab === 'ADMIN_USERS' ? (
               <AdminUsersView token={store.sessionToken} currentUserId={store.userId} eventId={managedEvent?.id ?? null} eventName={managedEvent?.name ?? ''} onAuthExpired={store.logoutUser} />
+            ) : tab === 'ADMIN_ORDER_MODES' ? (
+              <AdminOrderModesView token={store.sessionToken} eventId={managedEvent?.id ?? null} eventName={managedEvent?.name ?? ''} onAuthExpired={store.logoutUser} />
             ) : (
               <AdminStatsView token={store.sessionToken} onAuthExpired={store.logoutUser} />
             )}
@@ -144,10 +149,23 @@ export default function App() {
 
   const loadHistory = async () => {
     try {
-      const res = await fetch(`/api/orders/my?userId=${store.userId}`);
-      if (res.ok) setMyOrders(await res.json());
+      const res = await fetch('/api/orders/my', { headers: { Authorization: `Bearer ${store.sessionToken}` } });
+      const data = await res.json();
+      if (!res.ok) { if (res.status === 401) store.logoutUser(); throw new Error(data.error || 'Impossibile caricare lo storico ordini.'); }
+      setMyOrders(data);
     } catch {
       setFeedback({ type: 'err', msg: 'Impossibile caricare lo storico ordini.' });
+    }
+  };
+
+  const reprintOrder = async (orderId: number) => {
+    try {
+      const response = await fetch(`/api/orders/${orderId}/reprint`, { method: 'POST', headers: { Authorization: `Bearer ${store.sessionToken}` } });
+      const data = await response.json();
+      if (!response.ok) { if (response.status === 401) store.logoutUser(); throw new Error(data.error || 'Ristampa non riuscita.'); }
+      showSuccess(data.message || 'Comanda inviata alle stampanti di reparto.');
+    } catch (error) {
+      showError(error instanceof Error ? error.message : 'Ristampa non riuscita.');
     }
   };
 
@@ -238,7 +256,7 @@ export default function App() {
           displayMode={store.displayMode}
         />
       ) : tab === 'HISTORY' ? (
-        <HistoryView orders={myOrders} />
+        <HistoryView orders={myOrders} onReprint={reprintOrder} />
       ) : null}
     </div>
   );

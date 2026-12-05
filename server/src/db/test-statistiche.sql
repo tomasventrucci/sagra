@@ -1,13 +1,18 @@
--- Dati dimostrativi isolati per provare la dashboard Statistiche.
+-- Dati dimostrativi per provare la dashboard Statistiche e lo storico ordini.
 -- Eseguire con: psql -d NOME_DATABASE -f server/src/db/test-statistiche.sql
--- Crea/usa una sagra di test NON attiva; non modifica la sagra attiva e non invia stampe.
--- Eseguibile più volte: gli ordini dimostrativi precedenti vengono sostituiti.
+-- Crea/usa una sagra di test NON attiva per le statistiche e inserisce tre ordini
+-- di test nella sagra attiva per renderli visibili nello storico dell'operatore.
+-- Non invia stampe. Eseguibile più volte: sostituisce solo i propri ordini demo.
 
 BEGIN;
 
 INSERT INTO events (name, is_active)
 VALUES ('TEST - Statistiche', FALSE)
 ON CONFLICT (name) DO UPDATE SET is_active = FALSE;
+
+INSERT INTO order_modes (event_id,name,requires_table,requires_customer,requires_covers,requires_pager,sort_order,is_active)
+SELECT e.id,'Tavolo',TRUE,TRUE,TRUE,FALSE,1,TRUE FROM events e WHERE e.name='TEST - Statistiche'
+ON CONFLICT (event_id,name) DO UPDATE SET requires_table=TRUE,requires_customer=TRUE,requires_covers=TRUE,requires_pager=FALSE,sort_order=1,is_active=TRUE;
 
 INSERT INTO print_profiles (event_id, name)
 SELECT e.id, 'Profilo test'
@@ -57,6 +62,25 @@ FROM (VALUES ('TEST Statistiche - Giulia'), ('TEST Statistiche - Marco'), ('TEST
 WHERE NOT EXISTS (
   SELECT 1 FROM users existing WHERE existing.name = u.name AND existing.role = 'OPERATOR'
 );
+
+-- Profilo dedicato per accedere allo storico: TEST Storico - Operatore / PIN 0000.
+INSERT INTO users (name, pin_code, role, is_active)
+SELECT 'TEST Storico - Operatore', '0000', 'OPERATOR', TRUE
+WHERE NOT EXISTS (
+  SELECT 1 FROM users WHERE name = 'TEST Storico - Operatore' AND role = 'OPERATOR'
+);
+UPDATE users SET pin_code = '0000', is_active = TRUE
+WHERE name = 'TEST Storico - Operatore' AND role = 'OPERATOR';
+
+DELETE FROM user_order_modes a
+USING events e, users u
+WHERE a.event_id=e.id AND e.is_active=TRUE AND a.user_id=u.id
+  AND u.name='TEST Storico - Operatore' AND u.role='OPERATOR';
+INSERT INTO user_order_modes (event_id,user_id,order_mode_id,is_default)
+SELECT e.id,u.id,m.id,TRUE
+FROM events e JOIN users u ON u.name='TEST Storico - Operatore' AND u.role='OPERATOR'
+JOIN order_modes m ON m.event_id=e.id AND m.name='Tavolo' AND m.is_active
+WHERE e.is_active=TRUE;
 
 INSERT INTO products (event_id, category_id, department_id, name, price, track_stock, stock_qty, variation_required, sort_order, is_active)
 SELECT e.id, c.id, d.id, x.name, x.price, x.track_stock, x.stock_qty, x.variation_required, x.sort_order, TRUE
@@ -120,6 +144,45 @@ USING events e
 WHERE o.event_id = e.id
   AND e.name = 'TEST - Statistiche'
   AND o.customer_name LIKE 'TEST STATISTICHE - %';
+
+-- Questi ordini sono volutamente nell'edizione attiva, perché lo storico mostra
+-- solo l'edizione corrente. Non vengono creati print_jobs e quindi non partono stampe.
+DELETE FROM orders o
+USING events e
+WHERE o.event_id = e.id
+  AND e.is_active = TRUE
+  AND o.user_id = (SELECT id FROM users WHERE name = 'TEST Storico - Operatore' AND role = 'OPERATOR' ORDER BY id LIMIT 1)
+  AND (o.customer_name LIKE 'TEST STORICO - %' OR o.table_number IN ('21', '22', '23'));
+
+WITH fixture (fixture_no, table_number, customer_name, covers, quantity, payment_method, minutes_ago) AS (
+  VALUES
+    (1, '21', 'Marco', 2, 1, 'CASH', 35),
+    (2, '22', 'Tomas', 4, 2, 'POS', 20),
+    (3, '23', 'Samuele', 3, 1, 'CASH', 5)
+), active_setup AS (
+  SELECT e.id AS event_id, u.id AS user_id, p.id AS product_id, p.department_id,
+         p.name AS product_name, p.price, c.is_beverage, m.id AS order_mode_id, m.name AS order_mode_name,
+         COALESCE((SELECT MAX(o.daily_number) FROM orders o WHERE o.event_id=e.id), 0) AS last_daily_number
+  FROM events e
+  JOIN LATERAL (SELECT id FROM users WHERE name='TEST Storico - Operatore' AND role='OPERATOR' ORDER BY id LIMIT 1) u ON TRUE
+  JOIN LATERAL (SELECT p.* FROM products p WHERE p.event_id=e.id AND p.is_active=TRUE ORDER BY p.id LIMIT 1) p ON TRUE
+  JOIN categories c ON c.id=p.category_id
+  JOIN order_modes m ON m.event_id=e.id AND m.name='Tavolo' AND m.is_active
+  WHERE e.is_active=TRUE
+), inserted_history AS (
+  INSERT INTO orders (event_id,user_id,order_mode_id,order_mode_name,pickup_code,daily_number,table_number,customer_name,covers,
+      gross_total,discount_type,discount_percentage,discount_amount,net_total,payment_method,status,created_at)
+  SELECT a.event_id, a.user_id, a.order_mode_id, a.order_mode_name, NULL, a.last_daily_number + f.fixture_no, f.table_number, f.customer_name, f.covers,
+         (a.price * f.quantity)::numeric(10,2), 'NONE', 0, 0, (a.price * f.quantity)::numeric(10,2),
+         f.payment_method, 'SENT', NOW() - make_interval(mins => f.minutes_ago)
+  FROM fixture f CROSS JOIN active_setup a
+  RETURNING id,event_id,customer_name
+)
+INSERT INTO order_items (event_id,order_id,product_id,department_id,product_name,unit_price,quantity,is_beverage)
+SELECT h.event_id,h.id,a.product_id,a.department_id,a.product_name,a.price,f.quantity,a.is_beverage
+FROM inserted_history h
+JOIN fixture f ON f.customer_name=h.customer_name
+JOIN active_setup a ON a.event_id=h.event_id;
 
 CREATE TEMP TABLE fixture_order_headers (
   fixture_no INTEGER PRIMARY KEY,
@@ -191,15 +254,18 @@ numbered_orders AS (
            ELSE 0
          END::NUMERIC(10,2) AS discount_amount,
          e.id AS event_id,
-         u.id AS user_id
+         u.id AS user_id,
+         om.id AS order_mode_id,
+         om.name AS order_mode_name
   FROM order_totals t
   JOIN events e ON e.name = 'TEST - Statistiche'
   JOIN users u ON u.name = t.operator_name AND u.role = 'OPERATOR'
+  JOIN order_modes om ON om.event_id=e.id AND om.name='Tavolo' AND om.is_active
 )
-INSERT INTO orders (event_id, user_id, daily_number, table_number, customer_name, covers,
+INSERT INTO orders (event_id, user_id, order_mode_id, order_mode_name, pickup_code, daily_number, table_number, customer_name, covers,
                     gross_total, discount_type, discount_percentage, discount_amount, discount_reason,
                     net_total, payment_method, status, created_at)
-SELECT event_id, user_id, daily_number, table_number, 'TEST STATISTICHE - ' || fixture_no, covers,
+SELECT event_id, user_id, order_mode_id, order_mode_name, NULL, daily_number, table_number, 'TEST STATISTICHE - ' || fixture_no, covers,
        gross_total, discount_type, discount_percentage, discount_amount, discount_reason,
        GREATEST(gross_total - discount_amount, 0), payment_method, order_status, created_at
 FROM numbered_orders;
@@ -228,6 +294,7 @@ GROUP BY e.id, e.name;
 
 -- Per eliminare in modo ordinato i dati creati da questo script:
 -- BEGIN;
+-- DELETE FROM orders WHERE user_id = (SELECT id FROM users WHERE name='TEST Storico - Operatore' AND role='OPERATOR' ORDER BY id LIMIT 1) AND (customer_name IN ('Marco','Tomas','Samuele') OR customer_name LIKE 'TEST STORICO - %');
 -- DELETE FROM orders WHERE event_id = (SELECT id FROM events WHERE name = 'TEST - Statistiche');
 -- DELETE FROM product_variations WHERE product_id IN (SELECT id FROM products WHERE event_id = (SELECT id FROM events WHERE name = 'TEST - Statistiche'));
 -- DELETE FROM products WHERE event_id = (SELECT id FROM events WHERE name = 'TEST - Statistiche');
@@ -237,4 +304,5 @@ GROUP BY e.id, e.name;
 -- DELETE FROM categories WHERE event_id = (SELECT id FROM events WHERE name = 'TEST - Statistiche');
 -- DELETE FROM events WHERE name = 'TEST - Statistiche';
 -- DELETE FROM users WHERE role = 'OPERATOR' AND name IN ('TEST Statistiche - Giulia', 'TEST Statistiche - Marco', 'TEST Statistiche - Luca');
+-- DELETE FROM users WHERE role = 'OPERATOR' AND name = 'TEST Storico - Operatore';
 -- COMMIT;

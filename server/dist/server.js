@@ -85,6 +85,10 @@ const validPrintProfile = (body) => typeof body.name === 'string' && body.name.t
 const validCategory = (body) => typeof body.name === 'string' && body.name.trim().length > 0 && body.name.trim().length <= 50 &&
     typeof body.color_hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color_hex) &&
     Number.isInteger(Number(body.sort_order)) && Number(body.sort_order) >= 0 && typeof body.is_beverage === 'boolean';
+const validOrderMode = (body) => typeof body.name === 'string' && body.name.trim().length > 0 && body.name.trim().length <= 50 &&
+    ['requires_table', 'requires_customer', 'requires_covers', 'requires_pager'].every((field) => typeof body[field] === 'boolean') &&
+    Number.isInteger(Number(body.sort_order)) && Number(body.sort_order) >= 0 &&
+    (body.is_active === undefined || typeof body.is_active === 'boolean');
 const requestEventId = (req) => {
     const eventId = Number(req.query.eventId);
     return Number.isInteger(eventId) && eventId > 0 ? eventId : null;
@@ -270,7 +274,7 @@ app.post('/api/admin/events', requireAdmin, async (req, res) => {
         }
         const created = await client.query('INSERT INTO events (name, is_active) VALUES ($1,FALSE) RETURNING id, name, is_active, opened_at, closed_at', [name]);
         const newId = Number(created.rows[0].id);
-        const copied = { printers: 0, departments: 0, categories: 0, products: 0, printProfiles: 0 };
+        const copied = { printers: 0, departments: 0, categories: 0, products: 0, printProfiles: 0, orderModes: 0 };
         if (copyConfiguration) {
             const sourceProfiles = await client.query('SELECT id,name,header_text,footer_text FROM print_profiles WHERE event_id=$1 ORDER BY id', [sourceId]);
             copied.printProfiles = sourceProfiles.rowCount ?? 0;
@@ -312,7 +316,25 @@ app.post('/api/admin/events', requireAdmin, async (req, res) => {
                 for (const variation of variations.rows)
                     await client.query('INSERT INTO product_variations (product_id,name,sort_order,is_active) VALUES ($1,$2,$3,$4)', [copy.rows[0].id, variation.name, variation.sort_order, variation.is_active]);
             }
+            const oldModes = await client.query('SELECT * FROM order_modes WHERE event_id=$1 ORDER BY sort_order,id', [sourceId]);
+            copied.orderModes = oldModes.rowCount ?? 0;
+            const modeMap = new Map();
+            for (const mode of oldModes.rows) {
+                const copy = await client.query(`INSERT INTO order_modes (event_id,name,requires_table,requires_customer,requires_covers,requires_pager,is_active,sort_order)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, [newId, mode.name, mode.requires_table, mode.requires_customer, mode.requires_covers, mode.requires_pager, mode.is_active, mode.sort_order]);
+                modeMap.set(Number(mode.id), Number(copy.rows[0].id));
+            }
+            const oldUserModes = await client.query('SELECT user_id,order_mode_id,is_default FROM user_order_modes WHERE event_id=$1', [sourceId]);
+            for (const assignment of oldUserModes.rows) {
+                const newModeId = modeMap.get(Number(assignment.order_mode_id));
+                if (newModeId)
+                    await client.query('INSERT INTO user_order_modes (event_id,user_id,order_mode_id,is_default) VALUES ($1,$2,$3,$4)', [newId, assignment.user_id, newModeId, assignment.is_default]);
+            }
         }
+        const modeCount = await client.query('SELECT COUNT(*)::integer AS count FROM order_modes WHERE event_id=$1', [newId]);
+        if (!modeCount.rows[0].count)
+            await client.query(`INSERT INTO order_modes (event_id,name,requires_table,requires_customer,requires_covers,requires_pager,sort_order)
+      VALUES ($1,'Tavolo',TRUE,TRUE,TRUE,FALSE,1),($1,'Banco',FALSE,FALSE,FALSE,FALSE,2),($1,'Asporto',FALSE,FALSE,FALSE,TRUE,3)`, [newId]);
         const profileCount = await client.query('SELECT COUNT(*)::integer AS count FROM print_profiles WHERE event_id=$1', [newId]);
         if (!profileCount.rows[0].count)
             await client.query(`INSERT INTO print_profiles (event_id,name) VALUES ($1,'Interno'),($1,'Esterno')`, [newId]);
@@ -590,6 +612,163 @@ app.put('/api/admin/users/:id/categories', requireAdmin, async (req, res) => {
     }
     finally {
         client.release();
+    }
+});
+app.get('/api/admin/users/:id/order-modes', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    const userId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
+    if (!eventId || !Number.isInteger(userId) || userId <= 0) {
+        res.status(400).json({ error: 'Utente o sagra non valido.' });
+        return;
+    }
+    try {
+        const user = await db_1.pool.query('SELECT id,role FROM users WHERE id=$1', [userId]);
+        if (!user.rowCount) {
+            res.status(404).json({ error: 'Utente non trovato.' });
+            return;
+        }
+        if (user.rows[0].role === 'ADMIN') {
+            res.status(400).json({ error: 'Le modalità operative si assegnano agli operatori.' });
+            return;
+        }
+        const result = await db_1.pool.query(`SELECT m.id,m.name,m.is_active,
+        m.requires_table,m.requires_customer,m.requires_covers,m.requires_pager,m.sort_order,
+        COALESCE(a.order_mode_id IS NOT NULL,FALSE) AS is_enabled,
+        COALESCE(a.is_default,FALSE) AS is_default
+      FROM order_modes m LEFT JOIN user_order_modes a
+        ON a.event_id=m.event_id AND a.order_mode_id=m.id AND a.user_id=$2
+      WHERE m.event_id=$1 ORDER BY m.sort_order,m.id`, [eventId, userId]);
+        res.json({ modes: result.rows });
+    }
+    catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+app.put('/api/admin/users/:id/order-modes', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    const userId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
+    const { enabledModeIds, defaultModeId } = req.body;
+    if (!eventId || !Number.isInteger(userId) || userId <= 0 || !Array.isArray(enabledModeIds) || enabledModeIds.length === 0 ||
+        enabledModeIds.some((id) => !Number.isInteger(id) || Number(id) <= 0) || new Set(enabledModeIds).size !== enabledModeIds.length ||
+        !Number.isInteger(defaultModeId) || !enabledModeIds.includes(defaultModeId)) {
+        res.status(400).json({ error: 'Assegna almeno una modalità e scegli la modalità predefinita tra quelle abilitate.' });
+        return;
+    }
+    const client = await db_1.pool.connect();
+    try {
+        await client.query('BEGIN');
+        const user = await client.query('SELECT role FROM users WHERE id=$1 FOR UPDATE', [userId]);
+        if (!user.rowCount) {
+            await client.query('ROLLBACK');
+            res.status(404).json({ error: 'Utente non trovato.' });
+            return;
+        }
+        if (user.rows[0].role === 'ADMIN') {
+            await client.query('ROLLBACK');
+            res.status(400).json({ error: 'Le modalità operative si assegnano agli operatori.' });
+            return;
+        }
+        const modes = await client.query('SELECT id FROM order_modes WHERE event_id=$1 AND is_active=TRUE AND id=ANY($2::integer[])', [eventId, enabledModeIds]);
+        if ((modes.rowCount ?? 0) !== enabledModeIds.length) {
+            await client.query('ROLLBACK');
+            res.status(400).json({ error: 'Una modalità non esiste o è disattivata per questa sagra.' });
+            return;
+        }
+        await client.query('DELETE FROM user_order_modes WHERE event_id=$1 AND user_id=$2', [eventId, userId]);
+        for (const modeId of enabledModeIds) {
+            await client.query('INSERT INTO user_order_modes (event_id,user_id,order_mode_id,is_default) VALUES ($1,$2,$3,$4)', [eventId, userId, modeId, modeId === defaultModeId]);
+        }
+        await client.query('COMMIT');
+        io.emit('menu:updated');
+        res.json({ ok: true });
+    }
+    catch (err) {
+        await client.query('ROLLBACK');
+        res.status(400).json({ error: err.message });
+    }
+    finally {
+        client.release();
+    }
+});
+app.get('/api/admin/order-modes', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    if (!eventId) {
+        res.status(400).json({ error: 'Seleziona una sagra da gestire.' });
+        return;
+    }
+    try {
+        const result = await db_1.pool.query(`SELECT m.*,(SELECT COUNT(*)::integer FROM orders o WHERE o.event_id=m.event_id AND o.order_mode_id=m.id) AS order_count
+      FROM order_modes m WHERE m.event_id=$1 ORDER BY m.sort_order,m.id`, [eventId]);
+        res.json(result.rows);
+    }
+    catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+app.post('/api/admin/order-modes', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    if (!eventId || !validOrderMode(req.body)) {
+        res.status(400).json({ error: 'Controlla nome, campi richiesti e ordinamento della modalità.' });
+        return;
+    }
+    const { name, requires_table, requires_customer, requires_covers, requires_pager, sort_order, is_active } = req.body;
+    try {
+        const result = await db_1.pool.query(`INSERT INTO order_modes (event_id,name,requires_table,requires_customer,requires_covers,requires_pager,sort_order,is_active)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`, [eventId, name.trim(), requires_table, requires_customer, requires_covers, requires_pager, Number(sort_order), is_active ?? true]);
+        io.emit('menu:updated');
+        res.status(201).json(result.rows[0]);
+    }
+    catch (err) {
+        res.status(400).json({ error: err.code === '23505' ? 'Esiste già una modalità con questo nome nella sagra.' : err.message });
+    }
+});
+app.put('/api/admin/order-modes/:id', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    const modeId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
+    if (!eventId || !Number.isInteger(modeId) || modeId <= 0 || !validOrderMode(req.body)) {
+        res.status(400).json({ error: 'Controlla i dati della modalità.' });
+        return;
+    }
+    const { name, requires_table, requires_customer, requires_covers, requires_pager, sort_order, is_active } = req.body;
+    try {
+        const result = await db_1.pool.query(`UPDATE order_modes SET name=$1,requires_table=$2,requires_customer=$3,requires_covers=$4,
+        requires_pager=$5,sort_order=$6,is_active=$7 WHERE id=$8 AND event_id=$9 RETURNING *`, [name.trim(), requires_table, requires_customer, requires_covers, requires_pager, Number(sort_order), is_active ?? true, modeId, eventId]);
+        if (!result.rowCount) {
+            res.status(404).json({ error: 'Modalità non trovata.' });
+            return;
+        }
+        if (is_active === false)
+            await db_1.pool.query('DELETE FROM user_order_modes WHERE event_id=$1 AND order_mode_id=$2', [eventId, modeId]);
+        io.emit('menu:updated');
+        res.json(result.rows[0]);
+    }
+    catch (err) {
+        res.status(400).json({ error: err.code === '23505' ? 'Esiste già una modalità con questo nome nella sagra.' : err.message });
+    }
+});
+app.delete('/api/admin/order-modes/:id', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    const modeId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
+    if (!eventId || !Number.isInteger(modeId) || modeId <= 0) {
+        res.status(400).json({ error: 'Modalità o sagra non valida.' });
+        return;
+    }
+    try {
+        const used = await db_1.pool.query('SELECT COUNT(*)::integer AS count FROM orders WHERE event_id=$1 AND order_mode_id=$2', [eventId, modeId]);
+        if (used.rows[0]?.count) {
+            res.status(409).json({ error: 'La modalità è già presente nello storico: puoi disattivarla, ma non eliminarla.' });
+            return;
+        }
+        const result = await db_1.pool.query('DELETE FROM order_modes WHERE id=$1 AND event_id=$2 RETURNING id', [modeId, eventId]);
+        if (!result.rowCount) {
+            res.status(404).json({ error: 'Modalità non trovata.' });
+            return;
+        }
+        io.emit('menu:updated');
+        res.status(204).send();
+    }
+    catch (err) {
+        res.status(400).json({ error: err.message });
     }
 });
 app.get('/api/admin/printers', requireAdmin, async (_req, res) => {
@@ -1069,6 +1248,13 @@ app.get('/api/menu', async (_req, res) => {
             return;
         }
         const eventId = activeEvent.rows[0].id;
+        const orderModes = await db_1.pool.query(`SELECT m.id,m.name,m.requires_table,m.requires_customer,m.requires_covers,m.requires_pager,m.sort_order,a.is_default
+      FROM order_modes m JOIN user_order_modes a ON a.event_id=m.event_id AND a.order_mode_id=m.id
+      WHERE m.event_id=$1 AND a.user_id=$2 AND m.is_active=TRUE ORDER BY m.sort_order,m.id`, [eventId, session.userId]);
+        if (!orderModes.rowCount) {
+            res.status(403).json({ error: 'Non hai modalità d’ordine abilitate per la sagra attiva. Chiedi all’amministratore di assegnartene una.' });
+            return;
+        }
         const permittedCategories = await db_1.pool.query(`SELECT c.id,c.name,c.color_hex,c.sort_order,c.is_beverage,
       (u.role='ADMIN' OR NOT COALESCE(s.restrict_to_assigned,FALSE) OR EXISTS (
         SELECT 1 FROM user_category_permissions p WHERE p.event_id=c.event_id AND p.user_id=u.id AND p.category_id=c.id
@@ -1089,7 +1275,7 @@ app.get('/api/menu', async (_req, res) => {
       GROUP BY p.id, c.is_beverage ORDER BY p.sort_order ASC
     `, [eventId, categoryIds]);
         const categories = permittedCategories.rows.filter((category) => category.is_enabled);
-        res.json({ eventId, eventName: activeEvent.rows[0].name, categories, products: prodRes.rows });
+        res.json({ eventId, eventName: activeEvent.rows[0].name, categories, products: prodRes.rows, orderModes: orderModes.rows });
     }
     catch (err) {
         res.status(500).json({ error: err.message });
@@ -1098,19 +1284,125 @@ app.get('/api/menu', async (_req, res) => {
 // 2. Endpoint Storico Ordini dell'Operatore per la serata attiva
 app.get('/api/orders/my', async (req, res) => {
     try {
-        const userId = Number(req.query.userId);
-        if (!userId) {
-            res.status(400).json({ error: 'userId mancante' });
+        const session = requestSession(req);
+        if (!session) {
+            res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' });
             return;
         }
-        const ordRes = await db_1.pool.query(`SELECT o.* FROM orders o
+        if (session.role === 'ADMIN') {
+            res.status(403).json({ error: 'Lo storico ordini è riservato agli operatori.' });
+            return;
+        }
+        const ordRes = await db_1.pool.query(`SELECT o.*,
+              COALESCE(item_rows.items, '[]'::json) AS items
+       FROM orders o
        JOIN events e ON o.event_id = e.id
+       LEFT JOIN LATERAL (
+         SELECT json_agg(json_build_object(
+           'product_name', oi.product_name,
+           'quantity', oi.quantity,
+           'unit_price', oi.unit_price,
+           'is_beverage', oi.is_beverage,
+           'variation_name', pv.name
+         ) ORDER BY oi.id) AS items
+         FROM order_items oi
+         LEFT JOIN product_variations pv ON pv.id = oi.variation_id
+         WHERE oi.order_id = o.id AND oi.event_id = o.event_id
+       ) item_rows ON TRUE
        WHERE e.is_active = TRUE AND o.user_id = $1
-       ORDER BY o.created_at DESC`, [userId]);
+       ORDER BY o.created_at DESC`, [session.userId]);
         res.json(ordRes.rows);
     }
     catch (err) {
         res.status(500).json({ error: err.message });
+    }
+});
+app.post('/api/orders/:id/reprint', async (req, res) => {
+    const session = requestSession(req);
+    if (!session) {
+        res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' });
+        return;
+    }
+    if (session.role === 'ADMIN') {
+        res.status(403).json({ error: 'La ristampa è riservata agli operatori.' });
+        return;
+    }
+    const orderId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+        res.status(400).json({ error: 'Identificativo ordine non valido.' });
+        return;
+    }
+    const client = await db_1.pool.connect();
+    let clientReleased = false;
+    try {
+        const order = await client.query(`SELECT o.id, o.daily_number FROM orders o JOIN events e ON e.id=o.event_id
+      WHERE o.id=$1 AND o.user_id=$2 AND e.is_active=TRUE`, [orderId, session.userId]);
+        if (!order.rowCount) {
+            res.status(404).json({ error: 'Ordine non trovato nella sagra attiva.' });
+            return;
+        }
+        const originals = await client.query(`SELECT pj.department_id, pj.preview_text, d.name AS department_name,
+        p.printer_ip, p.printer_port, p.codepage_byte, p.enable_buzzer
+      FROM print_jobs pj
+      JOIN departments d ON d.id=pj.department_id AND d.is_active=TRUE
+      JOIN printers p ON p.id=d.printer_id AND p.is_active=TRUE
+      WHERE pj.order_id=$1 AND pj.job_type='ORDER_TICKET' AND pj.is_reprint=FALSE
+      ORDER BY d.name`, [orderId]);
+        if (!originals.rowCount) {
+            res.status(409).json({ error: 'Non ci sono comande di reparto ristampabili per questo ordine.' });
+            return;
+        }
+        const jobs = originals.rows.map((row) => {
+            const marker = `${customPrinter_1.CUSTOM_CMD.ALIGN_CENTER}${customPrinter_1.CUSTOM_CMD.BOLD_ON}*** RISTAMPA ***${customPrinter_1.CUSTOM_CMD.BOLD_OFF}\n${customPrinter_1.CUSTOM_CMD.ALIGN_LEFT}`;
+            const previewText = `${marker}${row.preview_text}`;
+            return {
+                departmentId: row.department_id,
+                departmentName: row.department_name,
+                ip: row.printer_ip,
+                port: row.printer_port,
+                buffer: (0, customPrinter_1.buildCustomTicketBuffer)(previewText, row.codepage_byte, row.enable_buzzer),
+                previewText
+            };
+        });
+        await client.query('BEGIN');
+        const jobIds = [];
+        for (const job of jobs) {
+            const result = await client.query(`INSERT INTO print_jobs (order_id,department_id,job_type,raw_payload,preview_text,is_reprint)
+        VALUES ($1,$2,'ORDER_TICKET',$3,$4,TRUE) RETURNING id`, [orderId, job.departmentId, job.buffer, job.previewText]);
+            jobIds.push(result.rows[0].id);
+        }
+        await client.query('COMMIT');
+        client.release();
+        clientReleased = true;
+        const outcomes = await Promise.all(jobs.map(async (job, index) => {
+            try {
+                await (0, customPrinter_1.sendToCustomPrinter)(job.ip, job.port, job.buffer);
+                await db_1.pool.query("UPDATE print_jobs SET status='PRINTED',printed_at=NOW() WHERE id=$1", [jobIds[index]]);
+                return { department: job.departmentName, ok: true };
+            }
+            catch (error) {
+                await db_1.pool.query("UPDATE print_jobs SET status='FAILED',error_message=$2 WHERE id=$1", [jobIds[index], error.message]);
+                io.emit('print:failed', { orderId, dailyNumber: order.rows[0].daily_number, error: error.message });
+                return { department: job.departmentName, ok: false };
+            }
+        }));
+        const failed = outcomes.filter((outcome) => !outcome.ok);
+        if (failed.length) {
+            res.status(502).json({ error: `Ristampa parziale: ${outcomes.length - failed.length} reparti inviati, ${failed.length} in errore.`, outcomes });
+            return;
+        }
+        res.json({ message: 'Comanda inviata alle stampanti di reparto.', outcomes });
+    }
+    catch (err) {
+        try {
+            await client.query('ROLLBACK');
+        }
+        catch { /* transazione già conclusa */ }
+        res.status(500).json({ error: err.message || 'Impossibile ristampare la comanda.' });
+    }
+    finally {
+        if (!clientReleased)
+            client.release();
     }
 });
 // 3. Endpoint Creazione Ordine, Sconti, Scalo Giacenze e Stampa Custom

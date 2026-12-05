@@ -12,6 +12,8 @@ DROP TABLE IF EXISTS order_items CASCADE;
 DROP TABLE IF EXISTS orders CASCADE;
 DROP TABLE IF EXISTS product_variations CASCADE;
 DROP TABLE IF EXISTS products CASCADE;
+DROP TABLE IF EXISTS user_order_modes CASCADE;
+DROP TABLE IF EXISTS order_modes CASCADE;
 DROP TABLE IF EXISTS user_category_permissions CASCADE;
 DROP TABLE IF EXISTS user_category_settings CASCADE;
 DROP TABLE IF EXISTS categories CASCADE;
@@ -58,6 +60,33 @@ CREATE TABLE users (
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
 );
+
+-- Modalità operative per edizione; le regole dei campi cambiano per ciascun flusso.
+CREATE TABLE order_modes (
+    id SERIAL PRIMARY KEY,
+    event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    name VARCHAR(50) NOT NULL,
+    requires_table BOOLEAN NOT NULL DEFAULT FALSE,
+    requires_customer BOOLEAN NOT NULL DEFAULT FALSE,
+    requires_covers BOOLEAN NOT NULL DEFAULT FALSE,
+    requires_pager BOOLEAN NOT NULL DEFAULT FALSE,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    sort_order INTEGER NOT NULL DEFAULT 0 CHECK (sort_order >= 0),
+    CONSTRAINT uq_order_modes_event_id UNIQUE (event_id,id),
+    CONSTRAINT uq_order_modes_event_name UNIQUE (event_id,name)
+);
+
+-- L'associazione è per utente ed edizione; una sola modalità può essere predefinita.
+CREATE TABLE user_order_modes (
+    event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    order_mode_id INTEGER NOT NULL,
+    is_default BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (event_id,user_id,order_mode_id),
+    CONSTRAINT fk_user_order_modes_mode FOREIGN KEY (event_id,order_mode_id)
+      REFERENCES order_modes(event_id,id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX uq_user_order_modes_default ON user_order_modes(event_id,user_id) WHERE is_default=TRUE;
 
 -- 1.4 Stampanti Termiche LAN (es. Custom Kube / Q3X / TL80)
 CREATE TABLE printers (
@@ -154,10 +183,13 @@ CREATE TABLE orders (
     id SERIAL PRIMARY KEY,
     event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE RESTRICT,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    order_mode_id INTEGER NOT NULL,
+    order_mode_name VARCHAR(50) NOT NULL,
+    pickup_code VARCHAR(12) CHECK (pickup_code IS NULL OR pickup_code ~ '^[0-9]{1,12}$'),
     daily_number INTEGER NOT NULL,
-    table_number VARCHAR(20) NOT NULL,
-    customer_name VARCHAR(80) NOT NULL,
-    covers INTEGER NOT NULL DEFAULT 1 CHECK (covers >= 1),
+    table_number VARCHAR(20),
+    customer_name VARCHAR(80),
+    covers INTEGER NOT NULL DEFAULT 0 CHECK (covers >= 0),
     
     -- Gestione Economica e Sconti
     gross_total NUMERIC(10, 2) NOT NULL CHECK (gross_total >= 0),
@@ -174,7 +206,9 @@ CREATE TABLE orders (
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
     
     CONSTRAINT uq_event_daily_number UNIQUE (event_id, daily_number),
-    CONSTRAINT uq_orders_event_id UNIQUE (event_id, id)
+    CONSTRAINT uq_orders_event_id UNIQUE (event_id, id),
+    CONSTRAINT fk_orders_order_mode_event FOREIGN KEY (event_id,order_mode_id)
+      REFERENCES order_modes(event_id,id) ON DELETE RESTRICT
 );
 
 -- 1.9 Righe Dettaglio Ordine
@@ -218,6 +252,7 @@ CREATE TABLE print_jobs (
 CREATE INDEX idx_orders_event_user ON orders(event_id, user_id);
 CREATE INDEX idx_orders_created_at ON orders(created_at);
 CREATE INDEX idx_orders_status ON orders(status);
+CREATE INDEX idx_orders_event_mode ON orders(event_id,order_mode_id);
 CREATE INDEX idx_order_items_order_id ON order_items(order_id);
 CREATE INDEX idx_order_items_product_id ON order_items(product_id);
 CREATE INDEX idx_order_items_variation_id ON order_items(variation_id);
@@ -272,6 +307,17 @@ INSERT INTO users (name, pin_code, role) VALUES
 ('Marco (Palmare 2)', '2222', 'OPERATOR'),
 ('Luca (Palmare 3)', '3333', 'OPERATOR'),
 ('Monitor Cucina', '9999', 'KITCHEN');
+
+INSERT INTO order_modes (event_id,name,requires_table,requires_customer,requires_covers,requires_pager,sort_order) VALUES
+(1,'Tavolo',TRUE,TRUE,TRUE,FALSE,1),
+(1,'Banco',FALSE,FALSE,FALSE,FALSE,2),
+(1,'Asporto',FALSE,FALSE,FALSE,TRUE,3);
+
+INSERT INTO user_order_modes (event_id,user_id,order_mode_id,is_default)
+SELECT 1,u.id,m.id,
+       (u.name='Cassa Centrale' AND m.name='Banco') OR (u.name<>'Cassa Centrale' AND m.name='Tavolo')
+FROM users u CROSS JOIN order_modes m
+WHERE u.role IN ('OPERATOR','KITCHEN') AND m.event_id=1;
 
 -- 4.3 Stampanti Custom LAN
 INSERT INTO printers (event_id, name, printer_ip, printer_port, codepage_byte, enable_buzzer, profile_id) VALUES

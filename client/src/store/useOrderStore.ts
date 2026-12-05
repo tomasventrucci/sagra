@@ -20,6 +20,16 @@ export interface Product {
 }
 
 export interface ProductVariation { id: number; name: string; }
+export interface OrderMode {
+  id: number;
+  name: string;
+  requires_table: boolean;
+  requires_customer: boolean;
+  requires_covers: boolean;
+  requires_pager: boolean;
+  sort_order: number;
+  is_default: boolean;
+}
 
 export interface CartItem {
   product: Product;
@@ -36,9 +46,12 @@ interface OrderState {
   sessionToken: string;
   menuEventId: number | null;
   displayMode: DisplayMode;
+  orderModes: OrderMode[];
+  selectedOrderModeId: number | null;
   tableNumber: string;
   customerName: string;
   covers: number;
+  pickupCode: string;
   discountType: DiscountType;
   discountPercentage: number;
   discountReason: string;
@@ -49,11 +62,15 @@ interface OrderState {
   logoutUser: () => void;
 
   setTableInfo: (tableNumber: string, customerName: string, covers: number) => void;
+  setOrderModes: (modes: OrderMode[]) => void;
+  setSelectedOrderMode: (id: number) => void;
+  setPickupCode: (code: string) => void;
   setDiscount: (type: DiscountType, percentage?: number, reason?: string) => void;
   setPaymentMethod: (method: 'CASH' | 'POS') => void;
   addItem: (product: Product, variationId?: number | null, variationName?: string) => void;
   updateQty: (productId: number, variationId: number | null, delta: number) => void;
   moveOneToVariation: (productId: number, fromId: number | null, toId: number | null, toName: string) => void;
+  moveAllToVariation: (productId: number, fromId: number | null, toId: number | null, toName: string) => void;
   clearOrder: () => void;
   getTotals: () => { gross: number; discount: number; net: number };
   syncProducts: (products: Product[]) => void;
@@ -68,7 +85,10 @@ export const useOrderStore = create<OrderState>()(
       operatorName: '',
       tableNumber: '',
       customerName: '',
-      covers: 2,
+      covers: 0,
+      pickupCode: '',
+      orderModes: [],
+      selectedOrderModeId: null,
       discountType: 'NONE',
       discountPercentage: 0,
       discountReason: '',
@@ -98,7 +118,10 @@ export const useOrderStore = create<OrderState>()(
           sessionToken: '',
           tableNumber: '',
           customerName: '',
-          covers: 2,
+          covers: 0,
+          pickupCode: '',
+          orderModes: [],
+          selectedOrderModeId: null,
           discountType: 'NONE',
           discountPercentage: 0,
           discountReason: '',
@@ -107,7 +130,17 @@ export const useOrderStore = create<OrderState>()(
 
 
       setTableInfo: (tableNumber, customerName, covers) =>
-        set({ tableNumber, customerName, covers: Math.max(1, covers) }),
+        set({ tableNumber, customerName, covers: Math.max(0, Math.trunc(covers)) }),
+
+      setOrderModes: (orderModes) => set((state) => {
+        const selected = orderModes.find((mode) => mode.id === state.selectedOrderModeId);
+        const defaultMode = orderModes.find((mode) => mode.is_default) ?? orderModes[0];
+        return { orderModes, selectedOrderModeId: selected?.id ?? defaultMode?.id ?? null };
+      }),
+
+      setSelectedOrderMode: (selectedOrderModeId) => set((state) => state.selectedOrderModeId === selectedOrderModeId ? state : ({ selectedOrderModeId, tableNumber: '', customerName: '', covers: 0, pickupCode: '' })),
+
+      setPickupCode: (pickupCode) => set({ pickupCode: pickupCode.replace(/\D/g, '').slice(0, 12) }),
 
       setDiscount: (discountType, discountPercentage = 0, discountReason = '') =>
         set({ discountType, discountPercentage, discountReason }),
@@ -155,15 +188,33 @@ export const useOrderStore = create<OrderState>()(
             if (index === targetIndex) return { ...item, quantity: item.quantity + 1 };
             return item;
           }).filter((item) => item.quantity > 0);
-          if (targetIndex < 0) items.push({ ...source, quantity: 1, variationId: toId, variationName: toName });
+          if (targetIndex < 0) items.splice(sourceIndex + 1, 0, { ...source, quantity: 1, variationId: toId, variationName: toName });
           return { items };
+        }),
+
+      moveAllToVariation: (productId, fromId, toId, toName) =>
+        set((state) => {
+          if (fromId === toId) return state;
+          const sourceIndex = state.items.findIndex((i) => i.product.id === productId && i.variationId === fromId);
+          if (sourceIndex < 0) return state;
+          const source = state.items[sourceIndex];
+          const targetIndex = state.items.findIndex((i) => i.product.id === productId && i.variationId === toId);
+          if (targetIndex < 0) {
+            return { items: state.items.map((item, index) => index === sourceIndex ? { ...item, variationId: toId, variationName: toName } : item) };
+          }
+          return {
+            items: state.items
+              .map((item, index) => index === targetIndex ? { ...item, quantity: item.quantity + source.quantity } : item)
+              .filter((_, index) => index !== sourceIndex),
+          };
         }),
 
       clearOrder: () =>
         set({
           tableNumber: '',
           customerName: '',
-          covers: 2,
+          covers: 0,
+          pickupCode: '',
           discountType: 'NONE',
           discountPercentage: 0,
           discountReason: '',
@@ -213,9 +264,11 @@ export const useOrderStore = create<OrderState>()(
       name: 'sagra-pos-cart',
       merge: (persistedState, currentState) => {
         const persisted = persistedState as Partial<OrderState> | undefined;
+        const hasSavedOrder = Boolean(persisted?.items?.length || persisted?.tableNumber?.trim() || persisted?.customerName?.trim());
         return {
           ...currentState,
           ...persisted,
+          covers: hasSavedOrder ? (persisted?.covers ?? 0) : currentState.covers,
           items: (persisted?.items ?? []).map((item) => ({
             ...item,
             variationId: item.variationId ?? null,

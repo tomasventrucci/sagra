@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Trash2, Percent, ChevronDown, X } from 'lucide-react';
 import { useOrderStore, type DiscountType } from '../store/useOrderStore';
 
@@ -22,14 +22,46 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
   const [loading, setLoading] = useState(false);
   const [discountOpen, setDiscountOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<{ productId: number; variationId: number | null; variationName: string } | null>(null);
+  const [variationApplyChoice, setVariationApplyChoice] = useState<{ productId: number; productName: string; fromId: number | null; toId: number | null; toName: string; quantity: number } | null>(null);
   const store = useOrderStore();
   const totals = store.getTotals();
+  const selectedMode = store.orderModes.find((mode) => mode.id === store.selectedOrderModeId);
+  const cartItems = store.items;
+  const cartListRef = useRef<HTMLDivElement>(null);
+  const cartRowsRef = useRef(new Map<string, HTMLDivElement>());
+  const previousQuantitiesRef = useRef<Map<string, number> | null>(null);
+
+  useEffect(() => {
+    const previousQuantities = previousQuantitiesRef.current;
+    const nextQuantities = new Map<string, number>();
+    let changedKey: string | null = null;
+    cartItems.forEach((item) => {
+      const key = `${item.product.id}:${item.variationId ?? 'none'}`;
+      nextQuantities.set(key, item.quantity);
+      if (!previousQuantities || item.quantity > (previousQuantities.get(key) ?? 0)) changedKey = key;
+    });
+    previousQuantitiesRef.current = nextQuantities;
+
+    if (changedKey) {
+      const targetKey = changedKey;
+      window.requestAnimationFrame(() => {
+        const list = cartListRef.current;
+        const row = cartRowsRef.current.get(targetKey);
+        if (!list || !row) return;
+        const listRect = list.getBoundingClientRect();
+        const rowRect = row.getBoundingClientRect();
+        if (rowRect.bottom > listRect.bottom) list.scrollTo({ top: list.scrollTop + rowRect.bottom - listRect.bottom, behavior: 'smooth' });
+        else if (rowRect.top < listRect.top) list.scrollTo({ top: list.scrollTop + rowRect.top - listRect.top, behavior: 'smooth' });
+      });
+    }
+  }, [cartItems]);
 
   const handleSubmit = async () => {
-    if (!store.tableNumber.trim() || !store.customerName.trim()) {
-      onOrderError('Inserisci Numero Tavolo e Nome Cliente!');
-      return;
-    }
+    if (!selectedMode) { onOrderError('Seleziona una modalità d’ordine abilitata.'); return; }
+    if (selectedMode.requires_table && !store.tableNumber.trim()) { onOrderError('Inserisci il numero del tavolo.'); return; }
+    if (selectedMode.requires_customer && !store.customerName.trim()) { onOrderError('Inserisci il nome del cliente.'); return; }
+    if (selectedMode.requires_covers && (!Number.isInteger(store.covers) || store.covers < 0)) { onOrderError('Inserisci un numero di coperti valido (zero o superiore).'); return; }
+    if (selectedMode.requires_pager && !/^\d{1,12}$/.test(store.pickupCode)) { onOrderError('Inserisci un numero cercapersone valido, composto da 1 a 12 cifre.'); return; }
     if (store.items.length === 0) {
       onOrderError('Il carrello è vuoto.');
       return;
@@ -46,9 +78,11 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${store.sessionToken}` },
         body: JSON.stringify({
           userId: store.userId,
-          tableNumber: store.tableNumber.trim(),
-          customerName: store.customerName.trim(),
-          covers: store.covers,
+          orderModeId: selectedMode.id,
+          tableNumber: selectedMode.requires_table ? store.tableNumber.trim() : null,
+          customerName: selectedMode.requires_customer ? store.customerName.trim() : null,
+          covers: selectedMode.requires_covers ? store.covers : 0,
+          pickupCode: selectedMode.requires_pager ? store.pickupCode : null,
           discountType: store.discountType,
           discountPercentage: store.discountPercentage,
           discountReason: store.discountReason,
@@ -81,8 +115,8 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
   return (
     <>
     {mobileLayout && <button type="button" aria-label="Chiudi carrello" onClick={onClose} className="fixed inset-0 z-40 bg-slate-950/50"/>}
-    <div className={mobileLayout ? 'fixed inset-x-0 bottom-0 z-50 max-h-[88dvh] overflow-y-auto rounded-t-2xl bg-white p-3 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl' : 'lg:col-span-5 bg-white rounded-xl shadow-sm p-3 flex flex-col justify-between'}>
-      <div>
+    <div className={mobileLayout ? 'fixed inset-x-0 bottom-0 z-50 max-h-[88dvh] overflow-y-auto rounded-t-2xl bg-white p-3 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl' : 'lg:col-span-5 lg:sticky lg:top-3 lg:h-[calc(100dvh-5rem)] lg:min-h-0 bg-white rounded-xl shadow-sm p-3 flex flex-col overflow-hidden'}>
+      <div className={mobileLayout ? '' : 'flex min-h-0 flex-1 flex-col'}>
         <div className="flex items-center justify-between border-b pb-2 mb-2">
           <h2 className="font-bold text-base">Riepilogo Comanda</h2>
           <div className="flex items-center gap-3">
@@ -103,13 +137,13 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
             Tocca i piatti a sinistra per aggiungerli
           </p>
         ) : (
-          <div className="space-y-2 max-h-[300px] overflow-y-auto pr-1">
+          <div ref={cartListRef} className={mobileLayout ? 'space-y-2 max-h-[300px] overflow-y-auto pr-1' : 'space-y-2 min-h-0 flex-1 overflow-y-auto pr-1'}>
             {store.items.map(({ product, quantity, variationId, variationName }) => (
-              <div key={`${product.id}:${variationId ?? 'none'}`} className="border rounded-lg p-2 bg-slate-50">
+              <div key={`${product.id}:${variationId ?? 'none'}`} ref={(element) => { const key = `${product.id}:${variationId ?? 'none'}`; if (element) cartRowsRef.current.set(key, element); else cartRowsRef.current.delete(key); }} className="border rounded-lg p-2 bg-slate-50">
                 <div className="flex items-center justify-between">
-                  <button type="button" disabled={!product.variations?.length} onClick={() => setEditingItem({ productId: product.id, variationId, variationName })} className="text-left font-bold text-sm underline decoration-dotted underline-offset-2 disabled:no-underline disabled:text-slate-600">
+                  <button type="button" disabled={!product.variations?.length} onClick={() => setEditingItem({ productId: product.id, variationId, variationName })} className="text-left font-bold text-sm disabled:text-slate-600">
                     {product.name}
-                    <span className="block text-xs font-medium text-blue-700">{variationName || (product.variations?.length ? 'Tocca per aggiungere una variazione' : 'Nessuna variazione')}</span>
+                    {variationName && <span className="block text-xs font-medium text-blue-700">{variationName}</span>}
                   </button>
                   <div className="flex items-center gap-2">
                     <button
@@ -136,10 +170,10 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
         )}
       </div>
 
-      <div className="border-t pt-3 mt-3 space-y-3">
+      <div className="mt-3 shrink-0 space-y-3 border-t pt-3">
         <div>
-          {mobileLayout ? <button type="button" aria-expanded={discountOpen} onClick={() => setDiscountOpen((open) => !open)} className="flex w-full items-center justify-between rounded-xl bg-slate-50 px-3 py-3 text-left text-sm font-bold text-slate-700"><span className="flex items-center gap-2"><Percent size={16}/> Sconti e omaggi{store.discountType !== 'NONE' ? ` · ${discountLabel}` : ''}</span><ChevronDown size={18} className={`transition-transform ${discountOpen ? 'rotate-180' : ''}`}/></button> : <span className="text-xs font-bold text-slate-500 uppercase flex items-center gap-1 mb-1.5"><Percent size={14} /> Sconti e Omaggi</span>}
-          {(!mobileLayout || discountOpen) && <>
+          <button type="button" aria-expanded={discountOpen} onClick={() => setDiscountOpen((open) => !open)} className={`flex w-full items-center justify-between rounded-xl bg-slate-50 px-3 ${mobileLayout ? 'py-3' : 'py-2'} text-left text-sm font-bold text-slate-700`}><span className="flex items-center gap-2"><Percent size={16}/> Sconti e omaggi{store.discountType !== 'NONE' ? ` · ${discountLabel}` : ''}</span><ChevronDown size={18} className={`transition-transform ${discountOpen ? 'rotate-180' : ''}`}/></button>
+          {discountOpen && <>
           <div className="grid grid-cols-2 gap-1.5">
             {DISCOUNT_OPTIONS.map((opt) => (
               <button
@@ -183,17 +217,13 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
         </div>
 
         <div className="bg-slate-100 p-3 rounded-lg space-y-1 text-sm">
-          <div className="flex justify-between text-slate-600">
-            <span>Subtotale Lordo:</span>
-            <span>€ {totals.gross.toFixed(2)}</span>
-          </div>
           {totals.discount > 0 && (
             <div className="flex justify-between text-amber-700 font-semibold">
               <span>Sconto applicato:</span>
               <span>- € {totals.discount.toFixed(2)}</span>
             </div>
           )}
-          <div className="flex justify-between text-xl font-extrabold text-slate-900 pt-1 border-t border-slate-300">
+          <div className="flex justify-between text-xl font-extrabold text-slate-900">
             <span>TOTALE DA PAGARE:</span>
             <span>€ {totals.net.toFixed(2)}</span>
           </div>
@@ -203,7 +233,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
           <button
             type="button"
             onClick={() => store.setPaymentMethod('CASH')}
-            className={`py-2.5 rounded-lg font-bold border-2 ${
+            className={`${mobileLayout ? 'py-2.5' : 'py-1.5'} rounded-lg font-bold border-2 ${
               store.paymentMethod === 'CASH'
                 ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
                 : 'border-slate-200 text-slate-600'
@@ -214,7 +244,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
           <button
             type="button"
             onClick={() => store.setPaymentMethod('POS')}
-            className={`py-2.5 rounded-lg font-bold border-2 ${
+            className={`${mobileLayout ? 'py-2.5' : 'py-1.5'} rounded-lg font-bold border-2 ${
               store.paymentMethod === 'POS'
                 ? 'border-blue-600 bg-blue-50 text-blue-800'
                 : 'border-slate-200 text-slate-600'
@@ -245,12 +275,16 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
           <div className="fixed inset-0 z-[60] bg-slate-950/50 p-4 flex items-center justify-center" onClick={() => setEditingItem(null)}>
             <section role="dialog" aria-modal="true" aria-labelledby="variation-dialog-title" onClick={(event) => event.stopPropagation()} className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl">
               <h3 id="variation-dialog-title" className="text-lg font-extrabold">Variazione · {item.product.name}</h3>
-              <p className="mt-1 text-sm text-slate-500">Scegli una variazione per una porzione. Le quantità restanti rimangono su questa riga.</p>
+              <p className="mt-1 text-sm text-slate-500">Scegli una variazione. Se la riga contiene più unità, potrai applicarla a tutta la quantità o a una sola unità.</p>
               {variations.length ? <div className="mt-4 grid grid-cols-1 gap-2">
                 {variationOptions.map((option) => (
                   <button key={option.id ?? 'none'} type="button" disabled={option.id === editingItem.variationId} onClick={() => {
-                    store.moveOneToVariation(item.product.id, editingItem.variationId, option.id, option.name);
-                    setEditingItem(null);
+                    if (item.quantity > 1) {
+                      setVariationApplyChoice({ productId: item.product.id, productName: item.product.name, fromId: editingItem.variationId, toId: option.id, toName: option.name, quantity: item.quantity });
+                    } else {
+                      store.moveOneToVariation(item.product.id, editingItem.variationId, option.id, option.name);
+                      setEditingItem(null);
+                    }
                   }} className={`rounded-xl border px-4 py-3 text-left font-semibold ${option.id === editingItem.variationId ? 'border-blue-300 bg-blue-50 text-blue-800' : 'border-slate-200 hover:bg-slate-50'}`}>
                     {option.label}{option.id === editingItem.variationId ? ' · attuale' : ''}
                   </button>
@@ -261,6 +295,23 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
           </div>
         );
       })()}
+      {variationApplyChoice && <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4" onClick={() => setVariationApplyChoice(null)}>
+        <section role="dialog" aria-modal="true" aria-labelledby="variation-quantity-title" onClick={(event) => event.stopPropagation()} className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl">
+          <h3 id="variation-quantity-title" className="text-lg font-extrabold">A quante unità applicare la variazione?</h3>
+          <p className="mt-2 text-sm text-slate-600">{variationApplyChoice.productName} · {variationApplyChoice.toName || 'Senza variazione'}: scegli se applicarla a una sola unità o a tutta la quantità.</p>
+          <div className="mt-5 grid gap-2">
+            <button type="button" onClick={() => {
+              store.moveOneToVariation(variationApplyChoice.productId, variationApplyChoice.fromId, variationApplyChoice.toId, variationApplyChoice.toName);
+              setVariationApplyChoice(null); setEditingItem(null);
+            }} className="rounded-xl bg-blue-700 px-4 py-3 text-left font-bold text-white">Solo un’unità</button>
+            <button type="button" onClick={() => {
+              store.moveAllToVariation(variationApplyChoice.productId, variationApplyChoice.fromId, variationApplyChoice.toId, variationApplyChoice.toName);
+              setVariationApplyChoice(null); setEditingItem(null);
+            }} className="rounded-xl border border-slate-300 px-4 py-3 text-left font-bold text-slate-800">Tutta la quantità · {variationApplyChoice.quantity}</button>
+            <button type="button" onClick={() => setVariationApplyChoice(null)} className="rounded-xl px-4 py-3 font-semibold text-slate-600">Annulla</button>
+          </div>
+        </section>
+      </div>}
     </div>
     </>
   );

@@ -293,8 +293,8 @@ Metodo	Endpoint	Ruolo	Descrizione
 POST	/api/auth/login	Tutti	Login tramite { userId, pin }. Restituisce JWT o token sessione.
 GET	/api/menu	Tutti	Restituisce categorie, reparti, prodotti e giacenze attuali.
 POST	/api/orders	Operatore	Crea ordine, applica sconti, scala giacenze e accoda stampe.
-GET	/api/orders/my	Operatore	Storico ordini dell'operatore loggato per l'evento attivo + totali cassa personale.
-POST	/api/orders/:id/reprint	Operatore	Ristampa le comande di un ordine marcandole come *** RISTAMPA ***.
+GET	/api/orders/my	Operatore	Storico operatore ricavato dalla sessione Bearer, limitato all'evento attivo; non accetta userId dal client.
+POST	/api/orders/:id/reprint	Operatore	Verifica proprietà ordine ed evento attivo; registra e invia una ristampa per ogni ticket di reparto.
 PATCH	/api/products/:id/stock	Admin	Rifornimento rapido giacenze durante la serata (+10, +20 porzioni).
 GET	/api/admin/reports/meta	Admin	Restituisce serate, operatori e stampanti disponibili per filtri e report.
 GET	/api/admin/reports/summary	Admin	Calcola KPI, pagamenti, sconti, venduto per articolo/variazione, stock e riepilogo operatori; esclude ordini annullati.
