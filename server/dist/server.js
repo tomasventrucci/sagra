@@ -12,11 +12,13 @@ const crypto_1 = require("crypto");
 const db_1 = require("./db");
 const orderService_1 = require("./services/orderService");
 const printerService_1 = require("./services/printerService");
+const printerHealthService_1 = require("./services/printerHealthService");
 dotenv_1.default.config();
 const sessions = new Map();
 const app = (0, express_1.default)();
 const server = http_1.default.createServer(app);
 const io = new socket_io_1.Server(server, { cors: { origin: '*' } });
+const printerHealthMonitor = new printerHealthService_1.PrinterHealthMonitor(db_1.pool, (snapshot) => io.emit('printer:status', snapshot));
 app.use(express_1.default.json());
 // 0.1 Lista utenti attivi per la schermata di login (senza esporre i PIN)
 app.get('/api/users', async (_req, res) => {
@@ -81,6 +83,7 @@ const validPrinter = (body) => {
         typeof body.enable_buzzer === 'boolean' && (body.is_active === undefined || typeof body.is_active === 'boolean');
 };
 const toPrinterConfig = (row) => ({
+    name: row.printer_name ?? row.name,
     manufacturer: row.manufacturer,
     model: row.model,
     printer_ip: row.printer_ip,
@@ -94,22 +97,49 @@ const toPrinterConfig = (row) => ({
         order_info_size: row.profile_order_info_size ?? row.order_info_size ?? 'double',
         items_size: row.profile_items_size ?? row.items_size ?? 'doubleHeight',
         footer_size: row.profile_footer_size ?? row.footer_size ?? 'normal',
+        receipt_header_text: row.profile_receipt_header_text ?? row.receipt_header_text ?? '',
+        receipt_footer_text: row.profile_receipt_footer_text ?? row.receipt_footer_text ?? '',
+        receipt_header_size: row.profile_receipt_header_size ?? row.receipt_header_size ?? 'normal',
+        receipt_order_info_size: row.profile_receipt_order_info_size ?? row.receipt_order_info_size ?? 'double',
+        receipt_items_size: row.profile_receipt_items_size ?? row.receipt_items_size ?? 'normal',
+        receipt_footer_size: row.profile_receipt_footer_size ?? row.receipt_footer_size ?? 'normal',
     },
 });
 const validPrintProfile = (body) => typeof body.name === 'string' && body.name.trim().length > 0 && body.name.trim().length <= 50 &&
     typeof body.header_text === 'string' && body.header_text.length <= 1000 &&
     typeof body.footer_text === 'string' && body.footer_text.length <= 1000 &&
-    ['header_size', 'order_info_size', 'items_size', 'footer_size'].every((field) => ['normal', 'doubleHeight', 'double'].includes(body[field]));
+    typeof body.receipt_header_text === 'string' && body.receipt_header_text.length <= 1000 &&
+    typeof body.receipt_footer_text === 'string' && body.receipt_footer_text.length <= 1000 &&
+    ['header_size', 'order_info_size', 'items_size', 'footer_size', 'receipt_header_size', 'receipt_order_info_size', 'receipt_items_size', 'receipt_footer_size'].every((field) => ['normal', 'doubleHeight', 'double'].includes(body[field]));
 const validCategory = (body) => typeof body.name === 'string' && body.name.trim().length > 0 && body.name.trim().length <= 50 &&
     typeof body.color_hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color_hex) &&
     Number.isInteger(Number(body.sort_order)) && Number(body.sort_order) >= 0 && typeof body.is_beverage === 'boolean';
 const validOrderMode = (body) => typeof body.name === 'string' && body.name.trim().length > 0 && body.name.trim().length <= 50 &&
     ['requires_table', 'requires_customer', 'requires_covers', 'requires_pager'].every((field) => typeof body[field] === 'boolean') &&
     Number.isInteger(Number(body.sort_order)) && Number(body.sort_order) >= 0 &&
+    [body.receipt_printer_id, body.receipt_replaces_department_id].every((value) => value === undefined || value === null || (Number.isInteger(Number(value)) && Number(value) > 0)) &&
+    (body.receipt_printer_id !== undefined || body.receipt_replaces_department_id == null) &&
     (body.is_active === undefined || typeof body.is_active === 'boolean');
 const requestEventId = (req) => {
     const eventId = Number(req.query.eventId);
     return Number.isInteger(eventId) && eventId > 0 ? eventId : null;
+};
+const validateModePrintRouting = async (eventId, body) => {
+    const printerId = body.receipt_printer_id == null ? null : Number(body.receipt_printer_id);
+    const departmentId = body.receipt_replaces_department_id == null ? null : Number(body.receipt_replaces_department_id);
+    if (!printerId && departmentId)
+        return 'Seleziona prima la stampante del riepilogo.';
+    if (!printerId)
+        return null;
+    const printer = await db_1.pool.query('SELECT id FROM printers WHERE id=$1 AND event_id=$2 AND is_active=TRUE', [printerId, eventId]);
+    if (!printer.rowCount)
+        return 'La stampante del riepilogo deve essere attiva e appartenere alla sagra selezionata.';
+    if (departmentId) {
+        const department = await db_1.pool.query('SELECT id FROM departments WHERE id=$1 AND event_id=$2 AND printer_id=$3 AND is_active=TRUE', [departmentId, eventId, printerId]);
+        if (!department.rowCount)
+            return 'Il reparto da sostituire deve essere attivo e usare la stampante selezionata per il riepilogo.';
+    }
+    return null;
 };
 const validUser = (body, requirePin) => typeof body.name === 'string' && body.name.trim().length > 0 && body.name.trim().length <= 80 &&
     (!requirePin && (body.pinCode === undefined || body.pinCode === '') || (typeof body.pinCode === 'string' && /^\d{4}$/.test(body.pinCode))) &&
@@ -294,12 +324,12 @@ app.post('/api/admin/events', requireAdmin, async (req, res) => {
         const newId = Number(created.rows[0].id);
         const copied = { printers: 0, departments: 0, categories: 0, products: 0, printProfiles: 0, orderModes: 0 };
         if (copyConfiguration) {
-            const sourceProfiles = await client.query('SELECT id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size FROM print_profiles WHERE event_id=$1 ORDER BY id', [sourceId]);
+            const sourceProfiles = await client.query('SELECT id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size,receipt_header_text,receipt_footer_text,receipt_header_size,receipt_order_info_size,receipt_items_size,receipt_footer_size FROM print_profiles WHERE event_id=$1 ORDER BY id', [sourceId]);
             copied.printProfiles = sourceProfiles.rowCount ?? 0;
             const profileMap = new Map();
             for (const profile of sourceProfiles.rows) {
-                const copy = await client.query(`INSERT INTO print_profiles (event_id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, [newId, profile.name, profile.header_text, profile.footer_text, profile.header_size, profile.order_info_size, profile.items_size, profile.footer_size]);
+                const copy = await client.query(`INSERT INTO print_profiles (event_id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size,receipt_header_text,receipt_footer_text,receipt_header_size,receipt_order_info_size,receipt_items_size,receipt_footer_size)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`, [newId, profile.name, profile.header_text, profile.footer_text, profile.header_size, profile.order_info_size, profile.items_size, profile.footer_size, profile.receipt_header_text, profile.receipt_footer_text, profile.receipt_header_size, profile.receipt_order_info_size, profile.receipt_items_size, profile.receipt_footer_size]);
                 profileMap.set(Number(profile.id), Number(copy.rows[0].id));
             }
             const printerMap = new Map();
@@ -341,7 +371,11 @@ app.post('/api/admin/events', requireAdmin, async (req, res) => {
             for (const mode of oldModes.rows) {
                 const copy = await client.query(`INSERT INTO order_modes (event_id,name,requires_table,requires_customer,requires_covers,requires_pager,is_active,sort_order)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, [newId, mode.name, mode.requires_table, mode.requires_customer, mode.requires_covers, mode.requires_pager, mode.is_active, mode.sort_order]);
-                modeMap.set(Number(mode.id), Number(copy.rows[0].id));
+                const newModeId = Number(copy.rows[0].id);
+                modeMap.set(Number(mode.id), newModeId);
+                const copiedPrinterId = printerMap.get(Number(mode.receipt_printer_id)) ?? null;
+                const copiedDepartmentId = departmentMap.get(Number(mode.receipt_replaces_department_id)) ?? null;
+                await client.query('UPDATE order_modes SET receipt_printer_id=$1,receipt_replaces_department_id=$2 WHERE id=$3 AND event_id=$4', [copiedPrinterId, copiedDepartmentId, newModeId, newId]);
             }
             const oldUserModes = await client.query('SELECT user_id,order_mode_id,is_default FROM user_order_modes WHERE event_id=$1', [sourceId]);
             for (const assignment of oldUserModes.rows) {
@@ -410,6 +444,7 @@ app.put('/api/admin/events/:id/activate', requireAdmin, async (req, res) => {
         await client.query('COMMIT');
         io.emit('sagra:activated', result.rows[0]);
         io.emit('menu:updated');
+        void printerHealthMonitor.checkNow().catch((error) => console.error('Aggiornamento stato stampanti dopo cambio sagra non riuscito:', error));
         res.json(result.rows[0]);
     }
     catch (err) {
@@ -450,6 +485,7 @@ app.delete('/api/admin/events/:id', requireAdmin, async (req, res) => {
       OR department_id IN (SELECT id FROM departments WHERE event_id=$1)`, [eventId]);
         await client.query('DELETE FROM order_items WHERE event_id=$1', [eventId]);
         await client.query('DELETE FROM orders WHERE event_id=$1', [eventId]);
+        await client.query('DELETE FROM order_modes WHERE event_id=$1', [eventId]);
         await client.query('DELETE FROM product_variations WHERE product_id IN (SELECT id FROM products WHERE event_id=$1)', [eventId]);
         await client.query('DELETE FROM products WHERE event_id=$1', [eventId]);
         await client.query('DELETE FROM departments WHERE event_id=$1', [eventId]);
@@ -732,8 +768,13 @@ app.post('/api/admin/order-modes', requireAdmin, async (req, res) => {
     }
     const { name, requires_table, requires_customer, requires_covers, requires_pager, sort_order, is_active } = req.body;
     try {
-        const result = await db_1.pool.query(`INSERT INTO order_modes (event_id,name,requires_table,requires_customer,requires_covers,requires_pager,sort_order,is_active)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`, [eventId, name.trim(), requires_table, requires_customer, requires_covers, requires_pager, Number(sort_order), is_active ?? true]);
+        const routingError = await validateModePrintRouting(eventId, req.body);
+        if (routingError) {
+            res.status(400).json({ error: routingError });
+            return;
+        }
+        const result = await db_1.pool.query(`INSERT INTO order_modes (event_id,name,requires_table,requires_customer,requires_covers,requires_pager,sort_order,is_active,receipt_printer_id,receipt_replaces_department_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`, [eventId, name.trim(), requires_table, requires_customer, requires_covers, requires_pager, Number(sort_order), is_active ?? true, req.body.receipt_printer_id ?? null, req.body.receipt_replaces_department_id ?? null]);
         io.emit('menu:updated');
         res.status(201).json(result.rows[0]);
     }
@@ -750,8 +791,13 @@ app.put('/api/admin/order-modes/:id', requireAdmin, async (req, res) => {
     }
     const { name, requires_table, requires_customer, requires_covers, requires_pager, sort_order, is_active } = req.body;
     try {
+        const routingError = await validateModePrintRouting(eventId, req.body);
+        if (routingError) {
+            res.status(400).json({ error: routingError });
+            return;
+        }
         const result = await db_1.pool.query(`UPDATE order_modes SET name=$1,requires_table=$2,requires_customer=$3,requires_covers=$4,
-        requires_pager=$5,sort_order=$6,is_active=$7 WHERE id=$8 AND event_id=$9 RETURNING *`, [name.trim(), requires_table, requires_customer, requires_covers, requires_pager, Number(sort_order), is_active ?? true, modeId, eventId]);
+        requires_pager=$5,sort_order=$6,is_active=$7,receipt_printer_id=$8,receipt_replaces_department_id=$9 WHERE id=$10 AND event_id=$11 RETURNING *`, [name.trim(), requires_table, requires_customer, requires_covers, requires_pager, Number(sort_order), is_active ?? true, req.body.receipt_printer_id ?? null, req.body.receipt_replaces_department_id ?? null, modeId, eventId]);
         if (!result.rowCount) {
             res.status(404).json({ error: 'Modalità non trovata.' });
             return;
@@ -824,7 +870,8 @@ app.post('/api/admin/printers', requireAdmin, async (req, res) => {
         }
         const result = await db_1.pool.query('INSERT INTO printers (event_id,name,manufacturer,model,printer_ip,printer_port,codepage_byte,enable_buzzer,profile_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *', [eventId, name.trim(), manufacturer, model, printer_ip, Number(printer_port), Number(codepage_byte ?? 19), enable_buzzer, Number(profile_id)]);
         io.emit('menu:updated');
-        res.status(201).json(result.rows[0]);
+        const health = await printerHealthMonitor.checkPrinterNow(Number(result.rows[0].id));
+        res.status(201).json({ ...result.rows[0], health });
     }
     catch (err) {
         res.status(400).json({ error: err.code === '23505' ? 'Esiste già una stampante con questo nome.' : err.message });
@@ -854,6 +901,11 @@ app.put('/api/admin/printers/:id', requireAdmin, async (req, res) => {
                 res.status(409).json({ error: 'Riassegna prima i reparti attivi che usano questa stampante.' });
                 return;
             }
+            const usedForReceipt = await db_1.pool.query('SELECT COUNT(*)::integer AS count FROM order_modes WHERE receipt_printer_id=$1 AND event_id=$2', [printerId, eventId]);
+            if (usedForReceipt.rows[0].count) {
+                res.status(409).json({ error: 'Modifica prima le regole di riepilogo delle modalità che usano questa stampante.' });
+                return;
+            }
         }
         const result = await db_1.pool.query('UPDATE printers SET name=$1,manufacturer=$2,model=$3,printer_ip=$4,printer_port=$5,codepage_byte=$6,enable_buzzer=$7,profile_id=$8,is_active=$9 WHERE id=$10 AND event_id=$11 RETURNING *', [name.trim(), manufacturer, model, printer_ip, Number(printer_port), Number(codepage_byte ?? 19), enable_buzzer, Number(profile_id), is_active !== false, printerId, eventId]);
         if (!result.rowCount) {
@@ -861,7 +913,8 @@ app.put('/api/admin/printers/:id', requireAdmin, async (req, res) => {
             return;
         }
         io.emit('menu:updated');
-        res.json(result.rows[0]);
+        const health = await printerHealthMonitor.checkPrinterNow(printerId);
+        res.json({ ...result.rows[0], health });
     }
     catch (err) {
         res.status(400).json({ error: err.code === '23505' ? 'Esiste già una stampante con questo nome.' : err.message });
@@ -880,11 +933,17 @@ app.delete('/api/admin/printers/:id', requireAdmin, async (req, res) => {
             res.status(409).json({ error: 'La stampante è assegnata a uno o più reparti. Riassegna prima i reparti.' });
             return;
         }
+        const usedForReceipt = await db_1.pool.query('SELECT COUNT(*)::integer AS count FROM order_modes WHERE receipt_printer_id=$1 AND event_id=$2', [printerId, eventId]);
+        if (usedForReceipt.rows[0].count) {
+            res.status(409).json({ error: 'La stampante è selezionata per uno o più riepiloghi cliente. Modifica prima le regole di stampa delle modalità.' });
+            return;
+        }
         const result = await db_1.pool.query('DELETE FROM printers WHERE id=$1 AND event_id=$2 RETURNING id', [printerId, eventId]);
         if (!result.rowCount) {
             res.status(404).json({ error: 'Stampante non trovata.' });
             return;
         }
+        void printerHealthMonitor.checkNow().catch((error) => console.error('Aggiornamento stato stampanti dopo configurazione non riuscito:', error));
         res.status(204).send();
     }
     catch (err) {
@@ -898,7 +957,8 @@ app.get('/api/admin/print-profiles', requireAdmin, async (req, res) => {
         return;
     }
     try {
-        const result = await db_1.pool.query(`SELECT pr.id,pr.name,pr.header_text,pr.footer_text,pr.header_size,pr.order_info_size,pr.items_size,pr.footer_size,COUNT(p.id)::integer AS printer_count
+        const result = await db_1.pool.query(`SELECT pr.id,pr.name,pr.header_text,pr.footer_text,pr.header_size,pr.order_info_size,pr.items_size,pr.footer_size,
+          pr.receipt_header_text,pr.receipt_footer_text,pr.receipt_header_size,pr.receipt_order_info_size,pr.receipt_items_size,pr.receipt_footer_size,COUNT(p.id)::integer AS printer_count
       FROM print_profiles pr LEFT JOIN printers p ON p.profile_id=pr.id AND p.event_id=pr.event_id
       WHERE pr.event_id=$1 GROUP BY pr.id ORDER BY pr.name`, [eventId]);
         res.json(result.rows);
@@ -914,8 +974,8 @@ app.post('/api/admin/print-profiles', requireAdmin, async (req, res) => {
         return;
     }
     try {
-        const result = await db_1.pool.query(`INSERT INTO print_profiles (event_id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size`, [eventId, req.body.name.trim(), req.body.header_text, req.body.footer_text, req.body.header_size, req.body.order_info_size, req.body.items_size, req.body.footer_size]);
+        const result = await db_1.pool.query(`INSERT INTO print_profiles (event_id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size,receipt_header_text,receipt_footer_text,receipt_header_size,receipt_order_info_size,receipt_items_size,receipt_footer_size)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size,receipt_header_text,receipt_footer_text,receipt_header_size,receipt_order_info_size,receipt_items_size,receipt_footer_size`, [eventId, req.body.name.trim(), req.body.header_text, req.body.footer_text, req.body.header_size, req.body.order_info_size, req.body.items_size, req.body.footer_size, req.body.receipt_header_text, req.body.receipt_footer_text, req.body.receipt_header_size, req.body.receipt_order_info_size, req.body.receipt_items_size, req.body.receipt_footer_size]);
         res.status(201).json({ ...result.rows[0], printer_count: 0 });
     }
     catch (err) {
@@ -930,8 +990,9 @@ app.put('/api/admin/print-profiles/:id', requireAdmin, async (req, res) => {
         return;
     }
     try {
-        const result = await db_1.pool.query(`UPDATE print_profiles SET name=$1,header_text=$2,footer_text=$3,header_size=$4,order_info_size=$5,items_size=$6,footer_size=$7
-      WHERE id=$8 AND event_id=$9 RETURNING id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size`, [req.body.name.trim(), req.body.header_text, req.body.footer_text, req.body.header_size, req.body.order_info_size, req.body.items_size, req.body.footer_size, profileId, eventId]);
+        const result = await db_1.pool.query(`UPDATE print_profiles SET name=$1,header_text=$2,footer_text=$3,header_size=$4,order_info_size=$5,items_size=$6,footer_size=$7,
+      receipt_header_text=$8,receipt_footer_text=$9,receipt_header_size=$10,receipt_order_info_size=$11,receipt_items_size=$12,receipt_footer_size=$13
+      WHERE id=$14 AND event_id=$15 RETURNING id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size,receipt_header_text,receipt_footer_text,receipt_header_size,receipt_order_info_size,receipt_items_size,receipt_footer_size`, [req.body.name.trim(), req.body.header_text, req.body.footer_text, req.body.header_size, req.body.order_info_size, req.body.items_size, req.body.footer_size, req.body.receipt_header_text, req.body.receipt_footer_text, req.body.receipt_header_size, req.body.receipt_order_info_size, req.body.receipt_items_size, req.body.receipt_footer_size, profileId, eventId]);
         if (!result.rowCount) {
             res.status(404).json({ error: 'Profilo non trovato.' });
             return;
@@ -978,7 +1039,10 @@ app.post('/api/admin/printers/:id/test', requireAdmin, async (req, res) => {
         const result = await db_1.pool.query(`SELECT p.name,p.manufacturer,p.model,p.printer_ip,p.printer_port,p.codepage_byte,p.enable_buzzer,
               pp.header_text AS profile_header_text,pp.footer_text AS profile_footer_text,
               pp.header_size AS profile_header_size,pp.order_info_size AS profile_order_info_size,
-              pp.items_size AS profile_items_size,pp.footer_size AS profile_footer_size
+              pp.items_size AS profile_items_size,pp.footer_size AS profile_footer_size,
+              pp.receipt_header_text AS profile_receipt_header_text,pp.receipt_footer_text AS profile_receipt_footer_text,
+              pp.receipt_header_size AS profile_receipt_header_size,pp.receipt_order_info_size AS profile_receipt_order_info_size,
+              pp.receipt_items_size AS profile_receipt_items_size,pp.receipt_footer_size AS profile_receipt_footer_size
        FROM printers p JOIN print_profiles pp ON pp.id=p.profile_id AND pp.event_id=p.event_id
        WHERE p.id=$1 AND p.event_id=$2`, [printerId, eventId]);
         if (!result.rowCount) {
@@ -1052,6 +1116,7 @@ app.put('/api/admin/departments/:id', requireAdmin, async (req, res) => {
             res.status(404).json({ error: 'Reparto non trovato.' });
             return;
         }
+        await db_1.pool.query('UPDATE order_modes SET receipt_printer_id=$1 WHERE event_id=$2 AND receipt_replaces_department_id=$3', [Number(printer_id), eventId, departmentId]);
         io.emit('menu:updated');
         res.json(result.rows[0]);
     }
@@ -1162,7 +1227,10 @@ app.post('/api/admin/reports/print', requireAdmin, async (req, res) => {
         }
         const printerResult = await db_1.pool.query(`SELECT p.*,pp.header_text AS profile_header_text,pp.footer_text AS profile_footer_text,
         pp.header_size AS profile_header_size,pp.order_info_size AS profile_order_info_size,
-        pp.items_size AS profile_items_size,pp.footer_size AS profile_footer_size
+        pp.items_size AS profile_items_size,pp.footer_size AS profile_footer_size,
+        pp.receipt_header_text AS profile_receipt_header_text,pp.receipt_footer_text AS profile_receipt_footer_text,
+        pp.receipt_header_size AS profile_receipt_header_size,pp.receipt_order_info_size AS profile_receipt_order_info_size,
+        pp.receipt_items_size AS profile_receipt_items_size,pp.receipt_footer_size AS profile_receipt_footer_size
       FROM printers p JOIN print_profiles pp ON pp.id=p.profile_id AND pp.event_id=p.event_id
       WHERE p.id=$1 AND p.event_id=$2 AND p.is_active=TRUE`, [Number(printerId), Number(req.body.eventId)]);
         if (!printerResult.rowCount) {
@@ -1324,6 +1392,28 @@ app.get('/api/menu', async (_req, res) => {
         res.status(500).json({ error: err.message });
     }
 });
+app.get('/api/printers/status', async (req, res) => {
+    if (!requestSession(req)) {
+        res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' });
+        return;
+    }
+    try {
+        const activeEvent = await db_1.pool.query('SELECT id FROM events WHERE is_active=TRUE LIMIT 1');
+        if (!activeEvent.rowCount) {
+            res.json([]);
+            return;
+        }
+        const eventId = Number(activeEvent.rows[0].id);
+        let statuses = printerHealthMonitor.getCurrent();
+        const needsRefresh = statuses.length === 0 || statuses.some((status) => status.eventId !== eventId || Date.now() - Date.parse(status.checkedAt) > 30_000);
+        if (needsRefresh)
+            statuses = await printerHealthMonitor.checkNow();
+        res.json(statuses.filter((status) => status.eventId === eventId));
+    }
+    catch (err) {
+        res.status(500).json({ error: err.message || 'Impossibile leggere lo stato delle stampanti.' });
+    }
+});
 // 2. Endpoint Storico Ordini dell'Operatore per la serata attiva
 app.get('/api/orders/my', async (req, res) => {
     try {
@@ -1385,16 +1475,20 @@ app.post('/api/orders/:id/reprint', async (req, res) => {
             return;
         }
         const originals = await client.query(`SELECT pj.department_id,pj.preview_text,pj.document_json,d.name AS department_name,
-        p.manufacturer,p.model,p.printer_ip,p.printer_port,p.codepage_byte,p.enable_buzzer,
+        pj.printer_id, pj.job_type,
+        p.name AS printer_name,p.manufacturer,p.model,p.printer_ip,p.printer_port,p.codepage_byte,p.enable_buzzer,
         pp.header_text AS profile_header_text,pp.footer_text AS profile_footer_text,
         pp.header_size AS profile_header_size,pp.order_info_size AS profile_order_info_size,
-        pp.items_size AS profile_items_size,pp.footer_size AS profile_footer_size
+        pp.items_size AS profile_items_size,pp.footer_size AS profile_footer_size,
+        pp.receipt_header_text AS profile_receipt_header_text,pp.receipt_footer_text AS profile_receipt_footer_text,
+        pp.receipt_header_size AS profile_receipt_header_size,pp.receipt_order_info_size AS profile_receipt_order_info_size,
+        pp.receipt_items_size AS profile_receipt_items_size,pp.receipt_footer_size AS profile_receipt_footer_size
       FROM print_jobs pj
-      JOIN departments d ON d.id=pj.department_id AND d.is_active=TRUE
-      JOIN printers p ON p.id=d.printer_id AND p.is_active=TRUE
+      LEFT JOIN departments d ON d.id=pj.department_id AND d.is_active=TRUE
+      JOIN printers p ON p.id=pj.printer_id AND p.is_active=TRUE
       JOIN print_profiles pp ON pp.id=p.profile_id AND pp.event_id=p.event_id
-      WHERE pj.order_id=$1 AND pj.job_type='ORDER_TICKET' AND pj.is_reprint=FALSE
-      ORDER BY d.name`, [orderId]);
+      WHERE pj.order_id=$1 AND pj.job_type IN ('ORDER_TICKET','CUSTOMER_RECEIPT') AND pj.is_reprint=FALSE
+      ORDER BY CASE WHEN pj.job_type='ORDER_TICKET' THEN 0 ELSE 1 END,d.name`, [orderId]);
         if (!originals.rowCount) {
             res.status(409).json({ error: 'Non ci sono comande di reparto ristampabili per questo ordine.' });
             return;
@@ -1406,7 +1500,9 @@ app.post('/api/orders/:id/reprint', async (req, res) => {
             const config = toPrinterConfig(row);
             return {
                 departmentId: row.department_id,
-                departmentName: row.department_name,
+                departmentName: row.department_name ?? 'Riepilogo cliente',
+                jobType: row.job_type,
+                printerId: row.printer_id,
                 config,
                 document,
                 buffer: (0, printerService_1.buildPrinterBuffer)(config, document),
@@ -1416,25 +1512,27 @@ app.post('/api/orders/:id/reprint', async (req, res) => {
         await client.query('BEGIN');
         const jobIds = [];
         for (const job of jobs) {
-            const result = await client.query(`INSERT INTO print_jobs (order_id,department_id,job_type,raw_payload,preview_text,document_json,is_reprint)
-        VALUES ($1,$2,'ORDER_TICKET',$3,$4,$5,TRUE) RETURNING id`, [orderId, job.departmentId, job.buffer, job.previewText, JSON.stringify(job.document)]);
+            const result = await client.query(`INSERT INTO print_jobs (order_id,department_id,printer_id,job_type,raw_payload,preview_text,document_json,is_reprint)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,TRUE) RETURNING id`, [orderId, job.departmentId, job.printerId, job.jobType, job.buffer, job.previewText, JSON.stringify(job.document)]);
             jobIds.push(result.rows[0].id);
         }
         await client.query('COMMIT');
         client.release();
         clientReleased = true;
-        const outcomes = await Promise.all(jobs.map(async (job, index) => {
+        const outcomes = [];
+        for (let index = 0; index < jobs.length; index += 1) {
+            const job = jobs[index];
             try {
                 await (0, printerService_1.sendPrinterBuffer)(job.config, job.buffer);
                 await db_1.pool.query("UPDATE print_jobs SET status='PRINTED',printed_at=NOW() WHERE id=$1", [jobIds[index]]);
-                return { department: job.departmentName, ok: true };
+                outcomes.push({ department: job.departmentName, ok: true });
             }
             catch (error) {
                 await db_1.pool.query("UPDATE print_jobs SET status='FAILED',error_message=$2 WHERE id=$1", [jobIds[index], error.message]);
                 io.emit('print:failed', { orderId, dailyNumber: order.rows[0].daily_number, error: error.message });
-                return { department: job.departmentName, ok: false };
+                outcomes.push({ department: job.departmentName, ok: false });
             }
-        }));
+        }
         const failed = outcomes.filter((outcome) => !outcome.ok);
         if (failed.length) {
             res.status(502).json({ error: `Ristampa parziale: ${outcomes.length - failed.length} reparti inviati, ${failed.length} in errore.`, outcomes });
@@ -1481,6 +1579,7 @@ app.get('/{*splat}', (_req, res) => {
     res.sendFile(path_1.default.join(clientDistPath, 'index.html'));
 });
 const PORT = Number(process.env.PORT) || 3000;
+printerHealthMonitor.start();
 server.listen(PORT, '0.0.0.0', () => {
     console.log(`Server Sagra attivo su http://0.0.0.0:${PORT}`);
 });

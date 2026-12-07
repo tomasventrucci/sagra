@@ -1,8 +1,8 @@
-# Documento di Analisi Funzionale (Rev. 2.2): Software Gestionale per Sagre
+# Documento di Analisi Funzionale (Rev. 2.4): Software Gestionale per Sagre
 
 | Attributo | Dettaglio |
 | :--- | :--- |
-| **Versione** | 2.2 (Popup operativi e conferma dei coperti a zero) |
+| **Versione** | 2.4 (Formato del riepilogo cliente) |
 | **Stack Target** | React (Frontend) + Node.js (Backend) + PostgreSQL (DB) |
 | **Infrastruttura** | Rete Locale (LAN) Offline-First + Stampanti Termiche ESC/POS 80mm |
 
@@ -38,7 +38,8 @@ L'accesso al sistema avviene tramite selezione rapida del profilo e inserimento 
   * Ogni reparto sceglie una stampante già configurata; il reparto conserva l'opzione di stampa coperti, mentre IP, porta, code page e cicalino appartengono alla stampante.
   * L'amministratore può creare, modificare ed eliminare stampanti e profili di stampa. Ogni stampante è associata a un profilo; un profilo associato non può essere eliminato. Anche una stampante assegnata a un reparto non può essere eliminata finché il reparto non viene riassegnato.
   * Le schede **Stampanti** e **Profili stampa** sono disponibili nella sezione Stampanti. I profili predefiniti Interno ed Esterno possono essere modificati e rimossi come gli altri, se non sono associati a stampanti; si possono creare ulteriori profili.
-  * Per ogni profilo si configurano separatamente le dimensioni di header, dati riepilogativi dell'ordine, lista articoli e footer. Header e footer vengono stampati solo se contengono testo; ciascuno usa la propria dimensione. Le dimensioni disponibili sono normale, doppia altezza e doppia altezza/larghezza.
+  * Il server controlla periodicamente le stampanti attive della sagra attiva. Al login ogni utente vede un popup se una stampante non è raggiungibile o segnala carta, coperchio o guasti; durante l'uso riceve un popup quando lo stato cambia e un'informazione quando la stampante torna disponibile. L'avviso identifica la stampante con il nome configurato e l'IP.
+  * Per ogni profilo si configurano due layout distinti: **Comanda interna** e **Riepilogo cliente**. Ciascun layout ha header, footer e dimensioni indipendenti per intestazione, dati ordine, articoli e piè di pagina; header e footer vengono stampati solo se contengono testo.
   * Il listino completo è importabile ed esportabile in CSV; l'import associa articoli a categorie e reparti tramite nome. Categorie, reparti e stampanti sono esportabili in CSV separati per la portabilità della configurazione.
   * Creazione di categorie di menu (es. Primi, Secondi, Contorni, Bevande, Dolci) con assegnazione di un **colore identificativo** e di un flag **"Categoria Bere/Bar"** (necessario per il calcolo automatico dell'Omaggio Bere).
   * Creazione e modifica dei reparti di produzione (es. Cucina, Griglia, Bar), con selezione di una stampante LAN configurata e opzione stampa coperti.
@@ -62,7 +63,7 @@ Interfaccia ottimizzata per l'uso mobile con una mano tra i tavoli.
   * **Banco:** non richiede tavolo, cliente o coperti; adatta, per esempio, la vendita di una birra da ritirare direttamente al bar.
   * **Asporto:** richiede il numero del cercapersone, inseribile solo con cifre (da 1 a 12). Il codice viene salvato nell’ordine e stampato sui ticket dei reparti; l’attivazione della vibrazione richiederà un’integrazione con l’hardware dei cercapersone.
   * **Avvisi e validazione:** gli errori che impediscono la conferma (per esempio tavolo o cliente mancanti, coperti non validi, variazioni obbligatorie non selezionate o problemi nell'invio) sono mostrati in un popup rosso con il solo pulsante **OK**. Quando la modalità richiede i coperti e il valore è `0`, prima di inviare l'ordine appare un popup informativo di conferma: **Annulla** chiude l'avviso e lascia l'ordine modificabile; **Conferma e stampa** procede con invio e stampa.
-* **Configurazione modalità e autorizzazioni:** L’admin può creare, modificare, riordinare, disattivare o eliminare modalità nella sagra selezionata e configurare quali tra tavolo, cliente, coperti e cercapersone sono obbligatori. Per ogni utente può autorizzare una o più modalità e sceglierne una come predefinita. Una modalità usata nello storico può essere disattivata ma non eliminata; lo storico conserva il nome della modalità usata. Le modalità non dipendono dalle categorie: uno stesso articolo può essere venduto al tavolo, al banco o da asporto.
+* **Configurazione modalità, stampa e autorizzazioni:** L’admin può creare, modificare, riordinare, disattivare o eliminare modalità nella sagra selezionata e configurare quali tra tavolo, cliente, coperti e cercapersone sono obbligatori. Per ogni modalità può lasciare le sole comande interne, aggiungere un riepilogo completo per il cliente su una stampante scelta, oppure stampare entrambi come ticket separati. Se il riepilogo viene inviato alla stampante di un reparto, può sostituire solo la comanda di quel reparto; le comande degli altri reparti restano attive. Per ogni utente l’admin può autorizzare una o più modalità e sceglierne una come predefinita. Una modalità usata nello storico può essere disattivata ma non eliminata; lo storico conserva il nome della modalità usata. Le modalità non dipendono dalle categorie: uno stesso articolo può essere venduto al tavolo, al banco o da asporto.
 * **Composizione Comanda (Carrello):**
   * Griglia prodotti divisa per categorie cromatiche con indicazione in tempo reale delle porzioni rimaste e disabilitazione automatica dei prodotti esauriti (giacenza = 0). Per gli articoli con variazione obbligatoria, il tocco apre la scelta e non aggiunge l'articolo finché l'operatore non seleziona una variazione.
   * Riepilogo ordine con tasti rapidi `+` / `-`, eliminazione riga e assegnazione delle variazioni per singola porzione. Se una quantità viene suddivisa tra variazioni diverse, ogni gruppo appare su una riga distinta.
@@ -75,7 +76,7 @@ Interfaccia ottimizzata per l'uso mobile con una mano tra i tavoli.
 * **Gestione Pagamento (Flessibile):**
   * Supporto al **pagamento immediato al tavolo** (Contanti, POS mobile, o chiusura diretta a 0,00 € per gli Omaggi Totali) con calcolatore automatico del resto tramite tagli rapidi (10€, 20€, 50€).
   * **Pagamento al momento:** sia il cameriere al tavolo sia l'addetto alla cassa registrano il pagamento prima di confermare e stampare l'ordine. Non è previsto l'invio di ordini "Da saldare".
-  * **Conferma e stampa comanda:** al tavolo vengono stampati i ticket dei soli reparti coinvolti; ciascun reparto consegna al cliente il proprio ticket insieme agli articoli. Alla cassa vengono stampati i ticket dei reparti e, in aggiunta, un unico scontrino riepilogativo **Esterno** sulla stampante dedicata al pubblico.
+  * **Conferma e stampa comanda:** il comportamento dipende dalla regola configurata per la modalità d’ordine: sole comande interne, riepilogo completo sulla stampante scelta, oppure riepilogo e comanda come due ticket distinti. Se il riepilogo sostituisce la comanda di un reparto, le comande degli altri reparti restano attive.
 
 ### 3.3 Modulo Storico Ordini e Riepilogo Operatore
 Ogni operatore dispone di una sezione personale ("I Miei Ordini") filtrata automaticamente sul proprio profilo.
@@ -98,9 +99,9 @@ Alla conferma dell'ordine, il sistema elabora e distribuisce i flussi di lavoro 
   * **Metadati:** Numero progressivo ordine, nome dell'operatore, data e ora.
   * **Corpo comanda:** Elenco quantità, nome piatto ed eventuali note/varianti evidenziate.
   * **Regola specifica Coperti:** Se la modalità richiede i coperti, il dato `COPERTI` viene stampato sul ticket dei reparti configurati con stampa coperti.
-* **Profili e destinazioni di stampa:** Ogni stampante usa sempre la struttura del profilo associato, che può essere Interno, Esterno o un profilo creato dall'amministratore. Il profilo definisce le dimensioni di header, riepilogo dati ordine, articoli e footer; header e footer vengono inclusi solo quando configurati. I ticket di reparto accompagnano gli articoli e sono consegnati al cliente dai singoli reparti. Il profilo Esterno può essere assegnato alla stampante dedicata allo scontrino riepilogativo della cassa.
-* **Dettaglio Sconti sullo Scontrino Riepilogativo:** Se sull'ordine è stato applicato uno sconto o omaggio, lo scontrino cliente/cassa riporta chiaramente: `Totale Lordo`, `Tipo Sconto/Omaggio` (es. *Omaggio Bere*, *Omaggio Totale*, *Sconto 20%*), `Importo Scontato` e `Totale Netto Pagato`.
-* **Avvio delle stampe:** il comando **Conferma e stampa comanda** produce in un'unica operazione i ticket di tutti i reparti interessati. Se l'ordine è gestito alla cassa, lo stesso comando invia anche un solo scontrino riepilogativo Esterno; nel flusso al tavolo non stampa riepiloghi aggiuntivi.
+* **Profili e destinazioni di stampa:** ogni stampante usa il profilo associato. Il servizio applica il layout **Comanda interna** o **Riepilogo cliente** in base al tipo di ticket, anche quando entrambi escono dalla stessa stampante. Header, footer e dimensioni sono indipendenti tra i due layout.
+* **Riepilogo cliente completo:** include tutte le voci ordinate, quantità, prezzo unitario e totale di riga, dati di servizio, eventuali sconti/omaggi e **Totale pagato**. Tavolo e coperti, quando previsti, sono riportati sulla stessa riga. Non mostra il totale lordo né il metodo di pagamento. Il riepilogo è configurabile per sagra e modalità d’ordine e ha una sola stampante di destinazione per modalità.
+* **Avvio delle stampe:** il comando **Conferma e stampa comanda** genera i ticket interni per i reparti interessati, salvo il reparto esplicitamente sostituito dalla regola della modalità, e il riepilogo cliente se configurato. La scelta di sostituire o affiancare riguarda solo il reparto associato alla stampante del riepilogo; gli altri reparti continuano a ricevere le proprie comande. La ristampa include anche il riepilogo cliente originariamente emesso.
 * **Monitor Cucina / KDS (Opzionale):** Schermata web per tablet/monitor di reparto che mostra le comande in coda in tempo reale con timer di attesa e pulsante per segnare l'ordine come "Pronto".
 
 ### 3.5 Modulo Statistiche, Filtri Multi-Operatore e Stampa Totali (Admin)

@@ -2,6 +2,25 @@
 
 Tutte le modifiche rilevanti, le scelte architetturali e i moduli implementati nel progetto sono documentati in questo file.
 
+## - 2026-12-07 (Identificazione errori stampante)
+* Gli errori e i timeout di invio stampa indicano il nome assegnato alla stampante e mantengono indirizzo IP e porta.
+* Verificati dal vivo `DLE EOT 1–4` su una Sewoo SLK-TS100 e una LK-T32EB, compresi gli stati di coperchio aperto, carta esaurita e ripristino.
+* Verificato sulla SLK-TS100 l'invio spontaneo ASB con `GS a 0E`; il test si è concluso inviando `GS a 00` per disabilitarlo.
+* Implementato il monitoraggio server ogni 30 secondi, l'endpoint autenticato per lo stato iniziale e gli avvisi popup agli utenti al login e ai cambi di stato. Polling e stampe vengono serializzati per stampante.
+* Creazione e modifica stampante attendono un controllo immediato mirato alla stampante salvata; il risultato viene incluso nella risposta e gli eventuali errori sono notificati anche se già rilevati in precedenza.
+* Aggiornate Analisi Funzionale e Tecnica con il comportamento, i limiti e le prove hardware.
+
+## - 2026-12-07 (Riepilogo cliente compatto)
+* Nel riepilogo cliente Tavolo e Coperti vengono stampati sulla stessa riga.
+* Rimossi il totale lordo e il metodo di pagamento; resta il totale finale **TOTALE PAGATO**, con l'eventuale dettaglio di sconti/omaggi.
+* Aggiornati gli esempi di ticket, le Analisi Funzionale e Tecnica e il contesto di progetto.
+
+## - 2026-12-07 (Riepiloghi cliente configurabili per modalità)
+* Aggiunto per ogni sagra e modalità d’ordine il routing di un riepilogo completo: stampante di destinazione e scelta del reparto di cui sostituire la comanda.
+* La comanda interna degli altri reparti resta invariata; senza reparto sostituito, comanda e riepilogo sono ticket separati. La ristampa include anche il riepilogo originale e usa la stampante registrata nel job.
+* Ogni profilo ora definisce layout indipendenti per comanda interna e riepilogo cliente, con header, footer e dimensioni carattere proprie.
+* Aggiornati `init.sql`, API, schermate admin, servizio ESC/POS, ristampa e documentazione AF/AT/Context. Per applicare il nuovo schema, ricreare il database di test tramite `init.sql`.
+
 ## - 2026-12-06 (Popup operativi e conferma coperti a zero)
 * Gli errori della cassa che impediscono la conferma dell'ordine, inclusi campi mancanti, coperti non validi, variazioni obbligatorie e problemi di invio, sono mostrati in un popup rosso con il solo pulsante **OK**.
 * Aggiunti i componenti condivisi `MessageDialog`, `InfoDialog` ed `ErrorDialog`; le notifiche operative in `App` usano popup informativi o di errore.

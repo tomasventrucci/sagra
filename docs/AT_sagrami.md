@@ -1,8 +1,8 @@
-# Documento di Analisi Tecnica (Rev. 2.4): Software Gestionale per Sagre
+# Documento di Analisi Tecnica (Rev. 2.6): Software Gestionale per Sagre
 
 | Attributo | Dettaglio |
 |---|---|
-| Versione | 2.4 (Popup operativi e conferma dei coperti a zero) |
+| Versione | 2.6 (Formato compatto del riepilogo cliente) |
 | Stack Frontend | React 18+ (TypeScript), Vite, Tailwind CSS, Zustand (State + Persist), Socket.io-client |
 | Stack Backend | Node.js (LTS), Express / Fastify, TypeScript, Socket.io, pg (node-postgres) |
 | Database | PostgreSQL 15+ (con supporto transazioni ACID e Row-Level Locking) |
@@ -19,7 +19,7 @@ L'intero ecosistema gira all'interno della rete locale della sagra, eliminando q
 
 ## 2. Schema del Database (PostgreSQL)
 
-La tabella `print_profiles` memorizza per ogni edizione profili nominati e modificabili, i testi `header_text` e `footer_text` e le dimensioni `header_size`, `order_info_size`, `items_size` e `footer_size`. Le dimensioni ammesse sono `normal`, `doubleHeight` e `double` (doppia altezza e larghezza); i default mantengono riepilogo e lista articoli più evidenti. Header e footer vengono inclusi solo se il relativo testo è valorizzato. Ogni stampante referenzia un profilo della stessa edizione tramite `profile_id`; il vincolo impedisce la cancellazione di un profilo ancora usato. La duplicazione dell'edizione copia anche testi e dimensioni del profilo.
+La tabella `print_profiles` memorizza per ogni edizione due layout: quello della comanda interna (`header_text`, `footer_text` e relative dimensioni) e quello del riepilogo cliente (`receipt_header_text`, `receipt_footer_text` e relative dimensioni). Le dimensioni ammesse sono `normal`, `doubleHeight` e `double`; header e footer vengono inclusi solo se valorizzati. Ogni stampante referenzia un profilo della stessa edizione tramite `profile_id`; la duplicazione dell'edizione copia entrambi i layout.
 
 ```sql
 CREATE TABLE print_profiles (
@@ -31,7 +31,13 @@ CREATE TABLE print_profiles (
     header_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (header_size IN ('normal','doubleHeight','double')),
     order_info_size VARCHAR(20) NOT NULL DEFAULT 'double' CHECK (order_info_size IN ('normal','doubleHeight','double')),
     items_size VARCHAR(20) NOT NULL DEFAULT 'doubleHeight' CHECK (items_size IN ('normal','doubleHeight','double')),
-    footer_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (footer_size IN ('normal','doubleHeight','double'))
+    footer_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (footer_size IN ('normal','doubleHeight','double')),
+    receipt_header_text TEXT NOT NULL DEFAULT '',
+    receipt_footer_text TEXT NOT NULL DEFAULT '',
+    receipt_header_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (receipt_header_size IN ('normal','doubleHeight','double')),
+    receipt_order_info_size VARCHAR(20) NOT NULL DEFAULT 'double' CHECK (receipt_order_info_size IN ('normal','doubleHeight','double')),
+    receipt_items_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (receipt_items_size IN ('normal','doubleHeight','double')),
+    receipt_footer_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (receipt_footer_size IN ('normal','doubleHeight','double'))
 );
 ```
 
@@ -46,6 +52,11 @@ Per garantire precisione contabile al centesimo, tutti gli importi monetari sono
 Gli ordini registrano `order_mode_id`, lo snapshot `order_mode_name` e `pickup_code`. Tavolo e cliente sono nullable perché non richiesti in tutte le modalità; `covers` è intero con default `0` e vincolo `>= 0`. Il cercapersone è memorizzato come testo di sole cifre (1-12) per conservare eventuali zeri iniziali. Ordini e modalità sono collegati anche tramite `event_id`, così il riferimento non può attraversare edizioni; una modalità usata nello storico è disattivabile ma non eliminabile.
 
 La configurazione delle modalità è disponibile all’admin per sagra; l’assegnazione agli operatori è gestita nella scheda Utenti. Le modalità copiate nella creazione di una nuova edizione mantengono anche i permessi e la modalità predefinita dei singoli utenti.
+
+Ogni `order_mode` contiene `receipt_printer_id` facoltativo e `receipt_replaces_department_id` facoltativo. La stampante deve essere attiva e appartenere alla stessa edizione; il reparto sostituito deve essere attivo e usare quella stampante. `receipt_printer_id` nullo significa sole comande interne. Una stampante valorizzata con reparto sostituito produce solo il riepilogo su quella stampante e sopprime la sola comanda di quel reparto; senza reparto sostituito, le comande restano attive e il riepilogo è un job separato. Gli altri reparti non sono influenzati. La regola genera al massimo un riepilogo cliente per modalità. Il riepilogo stampa Tavolo e Coperti sulla stessa riga, omette totale lordo e metodo di pagamento e termina con `TOTALE PAGATO`; gli sconti/omaggi applicati sono ancora esplicitati.
+
+`print_jobs.printer_id` conserva la destinazione effettiva di ogni job; `job_type` distingue `ORDER_TICKET` e `CUSTOMER_RECEIPT`. Il documento JSON indica il tipo layout (`INTERNAL` o `CUSTOMER_RECEIPT`), così la ristampa riusa destinazione e tipo originari, applicando il layout attualmente associato alla stampante.
+I job diretti alla stessa stampante vengono inviati in sequenza; destinazioni diverse continuano in parallelo. La ristampa mantiene l'ordine dei ticket per evitare connessioni concorrenti allo stesso dispositivo.
 
 ```sql
 -- 1. Sessioni / Serate della Sagra
@@ -166,6 +177,8 @@ CREATE TABLE print_jobs (
     id SERIAL PRIMARY KEY,
     order_id INTEGER REFERENCES orders(id) ON DELETE CASCADE,
     department_id INTEGER REFERENCES departments(id), -- NULL se scontrino riepilogativo
+    printer_id INTEGER REFERENCES printers(id) ON DELETE SET NULL, -- Destinazione effettiva del job
+    job_type VARCHAR(20) NOT NULL DEFAULT 'ORDER_TICKET' CHECK (job_type IN ('ORDER_TICKET','CUSTOMER_RECEIPT','ADMIN_REPORT')),
     raw_payload BYTEA, -- Buffer ESC/POS già prodotto dal driver
     preview_text TEXT NOT NULL,
     document_json JSONB, -- Ticket strutturato, indipendente dal modello
@@ -242,7 +255,11 @@ La logica di stampa è isolata in `server/src/services/printerService.ts`. Il re
 
 Il servizio usa un'interfaccia `PrinterDriver` per convertire il documento in buffer binari. `GenericEscPosDriver` implementa il set comune di inizializzazione, allineamento, dimensione, codepage, buzzer e taglio. Driver registrati per marca/modello possono specializzare il dialetto o le capacità senza modificare la cassa. Sono registrati `SEWOO/SLK-TS100`, `SEWOO/LK-T32EB` e `GENERIC/ESC_POS`; i due profili Sewoo riusano attualmente il dialetto ESC/POS comune. Le eventuali differenze di firmware vanno isolate nel driver interessato e verificate con una stampa di prova sul dispositivo.
 
-Il trasporto TCP (`net.Socket`) è separato dalla costruzione del buffer. La configurazione `printers.manufacturer` e `printers.model` seleziona il driver; `codepage_byte` e `enable_buzzer` sono opzioni della stampante. `print_jobs.document_json` conserva il documento strutturato per consentire ristampe con il driver e il modello configurati al momento della ristampa, mentre `raw_payload` conserva i byte della stampa originaria per audit.
+Il trasporto TCP (`net.Socket`) è separato dalla costruzione del buffer. La configurazione `printers.manufacturer` e `printers.model` seleziona il driver; `codepage_byte` e `enable_buzzer` sono opzioni della stampante. Gli errori di trasporto mostrano il nome configurato della stampante e l'indirizzo IP con porta. `print_jobs.document_json` conserva il documento strutturato per consentire ristampe con il driver e il modello configurati al momento della ristampa, mentre `raw_payload` conserva i byte della stampa originaria per audit.
+
+Il monitoraggio server interroga le stampanti attive dell'edizione attiva ogni 30 secondi con `DLE EOT 1–4`, senza stampare. Dopo la creazione o la modifica di una stampante attiva viene inoltre controllata subito soltanto quella stampante; la risposta di salvataggio contiene lo stato rilevato e il server notifica gli eventuali problemi agli utenti connessi, anche se lo stato era già noto. Il server serializza polling e stampe per indirizzo IP/porta, applica timeout e conserva in memoria l'ultimo stato; `GET /api/printers/status` restituisce lo snapshot all'accesso e `printer:status` comunica i cambiamenti o gli errori rilevati durante una verifica di configurazione. Gli stati interpretati comprendono raggiungibilità, offline, coperchio, carta quasi esaurita/esaurita e guasti segnalati dal protocollo. Una connessione TCP riuscita non garantisce da sola che la carta sia stata fisicamente stampata.
+
+Verifica pratica eseguita sulle unità LAN: SLK-TS100 `192.168.1.192` e LK-T32EB `192.168.1.194` rispondono a `DLE EOT 1–4`; su entrambe il coperchio aperto produce offline/coperchio aperto e, finché resta aperto, un dato sensore carta che non va interpretato da solo come carta esaurita. Con coperchio chiuso entrambe tornano allo stato normale. Sulla SLK-TS100 è stato inoltre provato l'ASB: `GS a 0E` ha prodotto messaggi spontanei a 4 byte durante il cambio di stato; il test ha inviato `GS a 00` per disabilitarlo e ha chiuso la connessione. Il monitor implementato usa polling `DLE EOT`; l'ASB è documentato come capacità verificata ma non viene mantenuto attivo.
 
 In fase di configurazione verificare indirizzo IP/porta, codepage, larghezza carta, buzzer e modalità di taglio con l'autotest e il manuale del modello. ESC/POS fornisce una base comune, ma non garantisce che ogni comando opzionale o valore di codepage sia implementato allo stesso modo da tutti i firmware.
 ### 3.3 Template Ticket ESC/POS (80mm - 48 caratteri per riga)
@@ -276,22 +293,27 @@ Ordine #104 | Op: Giulia | 20:15
 ================================================
            SAGRA PAESANA - RIEPILOGO
 ================================================
-Tavolo: 14 - Cliente: MARCO ROSSI (Coperti: 4)
-Ordine #104 | Op: Giulia | 20:15
+SERVIZIO: TAVOLO
+TAVOLO: 14   |   COPERTI: 4
+CLIENTE: MARCO ROSSI
+Ordine #104 | 20:15
+OPERATORE: Giulia
 ------------------------------------------------
-2x Tagliatelle al Ragu'                  16,00 EUR
-2x Grigliata Mista                       24,00 EUR
-3x Birra Media                           12,00 EUR
-2x Acqua Naturale 1L                      3,00 EUR
+2x Tagliatelle al Ragu'
+   8,00 EUR x 2 = 16,00 EUR
+2x Grigliata Mista
+   12,00 EUR x 2 = 24,00 EUR
+3x Birra Media
+   4,00 EUR x 3 = 12,00 EUR
+2x Acqua Naturale 1L
+   1,50 EUR x 2 = 3,00 EUR
 ------------------------------------------------
-TOTALE LORDO:                            55,00 EUR
 SCONTO: OMAGGIO BERE                    -15,00 EUR
 (Motivo: Staff / Musicisti)
 ------------------------------------------------
 [CARATTERE DOPPIO]
 TOTALE PAGATO: 40,00 EUR
 [CARATTERE NORMALE]
-Metodo: CONTANTI
 ================================================
 ```
 
@@ -304,10 +326,11 @@ Metodo: CONTANTI
 | Metodo | Endpoint | Ruolo | Descrizione |
 |---|---|---|---|
 | POST | `/api/auth/login` | Tutti | Login tramite `{ userId, pin }`. Restituisce JWT o token sessione. |
+| GET | `/api/printers/status` | Utente autenticato | Restituisce lo stato più recente delle stampanti attive nell'edizione attiva; il polling server invia `DLE EOT 1–4` ogni 30 secondi. |
 | GET | `/api/menu` | Operatore | Restituisce categorie, reparti, prodotti, giacenze e sole modalità abilitate per l’utente autenticato nell’edizione attiva, inclusa quella predefinita. |
 | POST | `/api/orders` | Operatore | Verifica modalità assegnata e campi richiesti, crea l’ordine, applica sconti, scala giacenze e accoda stampe. |
 | GET | `/api/orders/my` | Operatore | Storico e righe articolo (variazione e classificazione bevanda) dell'operatore ricavato dalla sessione Bearer, limitato all'evento attivo; non accetta un `userId` fornito dal client. |
-| POST | `/api/orders/:id/reprint` | Operatore | Verifica proprietà e sagra attiva, registra una ristampa per ogni ticket di reparto e lo invia con dicitura `*** RISTAMPA ***`; gli esiti sono tracciati in `print_jobs.is_reprint`. |
+| POST | `/api/orders/:id/reprint` | Operatore | Verifica proprietà e sagra attiva, ristampa i ticket interni e l'eventuale riepilogo cliente sulle destinazioni registrate, con dicitura `*** RISTAMPA ***`; gli esiti sono tracciati in `print_jobs.is_reprint`. |
 | PATCH | `/api/products/:id/stock` | Admin | Rifornimento rapido giacenze durante la serata (+10, +20 porzioni). |
 | GET | `/api/admin/menu` | Admin | Elenca categorie, reparti e tutti gli articoli, inclusi quelli nascosti. Richiede sessione admin. |
 | POST | `/api/admin/products` | Admin | Crea un articolo con prezzo, categoria, reparto, giacenza, variazioni e visibilità; `variation_required` rende obbligatoria la scelta di una variazione attiva. |
@@ -316,7 +339,7 @@ Metodo: CONTANTI
 | GET / POST / PUT / DELETE | `/api/admin/print-profiles[/:id]` | Admin | Elenca, crea, modifica ed elimina profili per edizione; rifiuta l'eliminazione quando il profilo è assegnato a una stampante. |
 | GET / PUT | `/api/admin/users/:id/categories` | Admin | Legge e aggiorna le categorie abilitate per l'utente nell'edizione indicata; categorie e utenti di altre edizioni non sono associabili. |
 | GET / PUT | `/api/admin/users/:id/order-modes` | Admin | Legge e aggiorna modalità consentite e predefinita per l’utente nell’edizione selezionata. |
-| GET / POST / PUT / DELETE | `/api/admin/order-modes[/:id]` | Admin | Gestisce modalità e campi richiesti per l’edizione; impedisce di eliminare una modalità presente nello storico. |
+| GET / POST / PUT / DELETE | `/api/admin/order-modes[/:id]` | Admin | Gestisce modalità, campi richiesti e routing del riepilogo per edizione; valida stampante e reparto sostituito e impedisce di eliminare una modalità presente nello storico. |
 | POST | `/api/admin/printers/:id/test` | Admin | Invia un ticket di prova ESC/POS alla stampante dell'edizione selezionata e segnala eventuali errori di connessione. |
 | POST / PUT | `/api/admin/departments[/:id]` | Admin | Crea o modifica reparto, associandolo a `printer_id` e scegliendo la stampa coperti. |
 | GET | `/api/admin/users` | Admin | Elenca utenti e tipologie senza esporre i PIN. |
@@ -333,7 +356,8 @@ Metodo: CONTANTI
 
 - `stock:updated` (Server -> Client): Aggiorna istantaneamente il badge delle porzioni rimaste su tutti i tablet connessi.
 - `order:created` (Server -> KDS / Admin): Invia il nuovo ordine ai monitor cucina e aggiorna la dashboard statistiche live.
-- `print:failed` (Server -> Client): Avvisa immediatamente il tablet o la cassa centrale se una stampante LAN è offline o ha finito la carta, permettendo la ristampa immediata.
+- `print:failed` (Server -> Client): Segnala un errore rilevato durante l'invio della stampa, indicando stampante configurata e IP. Non equivale a una verifica dello stato carta o del meccanismo di stampa.
+- `printer:status` (Server -> Client): Comunica lo stato rilevato dal polling della stampante attiva, con nome, IP, stato e ora di controllo; viene emesso al primo rilevamento e quando lo stato cambia.
 - `menu:updated` (Server -> Client): Richiede ai palmari connessi di ricaricare il menu dopo una modifica admin.
 
 ### CSV listino e configurazione stampanti
@@ -365,10 +389,11 @@ Nel carrello, quando si assegna una variazione a una riga con quantità superior
   - Corpo centrale: Tab categorie colorate + griglia pulsanti prodotti touch-friendly.
   - Pannello Carrello PC: altezza vincolata al viewport; la lista righe scorre internamente e sconti, pagamento, totale e conferma restano visibili. Su tablet/smartphone il carrello mantiene il drawer scorrevole.
   - Pannello Carrello: assegnazione variazioni per porzione, selettore Sconto / Omaggio richiudibile e pulsante "Conferma e Stampa".
+  - Il backend genera i ticket interni per reparto e, se configurato nella modalità selezionata, un ticket riepilogativo completo con prezzi. Il riepilogo può sostituire solo la comanda del reparto associato alla stampante scelta, oppure affiancarla; il layout è scelto dal tipo del documento e dal profilo della stampante.
 - `/my-orders` (Storico Operatore): Storico statico degli ordini della sagra attiva, tavolo e cliente in evidenza, riepilogo cumulativo e ristampa dei ticket di reparto; "Aggiungi al Tavolo" è futuro e precompilerà tavolo, cliente e coperti.
 - `/kds/:departmentId` (Monitor Reparto): Schermata a colonne per cucina/bar con timer di attesa e tocco singolo per completare i piatti.
 - `/admin/*` (Pannello Amministratore):
-  - Gestione Menu, Giacenze Live, Stampanti, Utenti, modalità d’ordine per edizione, requisiti dei campi, assegnazioni e modalità predefinita per operatore.
+  - Gestione Menu, Giacenze Live, Stampanti, Utenti, modalità d’ordine per edizione, requisiti dei campi, routing del riepilogo, assegnazioni e modalità predefinita per operatore.
   - La gestione degli articoli permette creazione, modifica, ricerca e nascondi/riattiva; richiede una sessione admin generata dal login PIN.
   - Dashboard Report: Checkbox multi-selezione operatori, filtri orari, tabelle venduto per articolo e pulsanti di stampa diretta su rotolo 80mm.
 

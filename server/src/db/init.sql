@@ -51,6 +51,12 @@ CREATE TABLE print_profiles (
     order_info_size VARCHAR(20) NOT NULL DEFAULT 'double' CHECK (order_info_size IN ('normal','doubleHeight','double')),
     items_size VARCHAR(20) NOT NULL DEFAULT 'doubleHeight' CHECK (items_size IN ('normal','doubleHeight','double')),
     footer_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (footer_size IN ('normal','doubleHeight','double')),
+    receipt_header_text TEXT NOT NULL DEFAULT '',
+    receipt_footer_text TEXT NOT NULL DEFAULT '',
+    receipt_header_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (receipt_header_size IN ('normal','doubleHeight','double')),
+    receipt_order_info_size VARCHAR(20) NOT NULL DEFAULT 'double' CHECK (receipt_order_info_size IN ('normal','doubleHeight','double')),
+    receipt_items_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (receipt_items_size IN ('normal','doubleHeight','double')),
+    receipt_footer_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (receipt_footer_size IN ('normal','doubleHeight','double')),
     CONSTRAINT uq_print_profiles_id_event UNIQUE (id, event_id)
 );
 CREATE UNIQUE INDEX uq_print_profiles_event_name ON print_profiles(event_id, lower(btrim(name)));
@@ -74,6 +80,8 @@ CREATE TABLE order_modes (
     requires_customer BOOLEAN NOT NULL DEFAULT FALSE,
     requires_covers BOOLEAN NOT NULL DEFAULT FALSE,
     requires_pager BOOLEAN NOT NULL DEFAULT FALSE,
+    receipt_printer_id INTEGER,
+    receipt_replaces_department_id INTEGER,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     sort_order INTEGER NOT NULL DEFAULT 0 CHECK (sort_order >= 0),
     CONSTRAINT uq_order_modes_event_id UNIQUE (event_id,id),
@@ -122,6 +130,14 @@ CREATE TABLE departments (
     CONSTRAINT uq_departments_event_name UNIQUE (event_id, name),
     CONSTRAINT fk_departments_printer_event FOREIGN KEY (printer_id, event_id) REFERENCES printers(id, event_id) ON DELETE RESTRICT
 );
+
+ALTER TABLE order_modes
+    ADD CONSTRAINT fk_order_modes_receipt_printer_event
+      FOREIGN KEY (event_id, receipt_printer_id) REFERENCES printers(event_id, id) ON DELETE RESTRICT,
+    ADD CONSTRAINT fk_order_modes_receipt_department_event
+      FOREIGN KEY (event_id, receipt_replaces_department_id) REFERENCES departments(event_id, id) ON DELETE RESTRICT,
+    ADD CONSTRAINT ck_order_modes_receipt_routing
+      CHECK (receipt_printer_id IS NOT NULL OR receipt_replaces_department_id IS NULL);
 
 -- 1.5 Categorie Menu
 CREATE TABLE categories (
@@ -240,6 +256,7 @@ CREATE TABLE print_jobs (
     id SERIAL PRIMARY KEY,
     order_id INTEGER REFERENCES orders(id) ON DELETE CASCADE, -- NULL se stampa report amministrativo
     department_id INTEGER REFERENCES departments(id) ON DELETE SET NULL,
+    printer_id INTEGER REFERENCES printers(id) ON DELETE SET NULL,
     job_type VARCHAR(20) NOT NULL DEFAULT 'ORDER_TICKET' 
         CHECK (job_type IN ('ORDER_TICKET', 'CUSTOMER_RECEIPT', 'ADMIN_REPORT')),
     raw_payload BYTEA, -- Buffer binario ESC/POS pronto per l'invio TCP

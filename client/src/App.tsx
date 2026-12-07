@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import { ShoppingCart, History, LogOut, Monitor, TabletSmartphone } from 'lucide-react';
 import { HistoryView } from './components/HistoryView';
@@ -13,6 +13,19 @@ import { AdminEventsView } from './components/AdminEventsView';
 import { AdminOrderModesView } from './components/AdminOrderModesView';
 import { ErrorDialog, InfoDialog } from './components/MessageDialog';
 
+type PrinterHealthSnapshot = {
+  printerId: number;
+  eventId: number;
+  name: string;
+  ip: string;
+  port: number;
+  state: 'ONLINE' | 'WARNING' | 'ERROR' | 'UNREACHABLE';
+  message: string;
+  checkedAt: string;
+};
+
+const printerHealthLine = (status: PrinterHealthSnapshot) => `${status.name} (IP ${status.ip}:${status.port}): ${status.message}`;
+
 export default function App() {
   const [tab, setTab] = useState<'POS' | 'HISTORY' | 'ADMIN_EVENTS' | 'ADMIN_MENU' | 'ADMIN_PRINTERS' | 'ADMIN_USERS' | 'ADMIN_ORDER_MODES' | 'ADMIN_STATS'>('POS');
   const [activeEvent, setActiveEvent] = useState<{ id: number; name: string } | null>(null);
@@ -23,12 +36,71 @@ export default function App() {
   const [selectedCat, setSelectedCat] = useState<number | null>(null);
   const [myOrders, setMyOrders] = useState<any[]>([]);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
+  const printerStates = useRef(new Map<number, PrinterHealthSnapshot['state']>());
 
   const store = useOrderStore();
 
   useEffect(() => {
     if (store.isAuthenticated) setTab(store.userRole === 'ADMIN' ? 'ADMIN_EVENTS' : 'POS');
   }, [store.isAuthenticated, store.userId]);
+
+  useEffect(() => {
+    if (!store.isAuthenticated) {
+      setFeedback(null);
+      printerStates.current.clear();
+      return;
+    }
+
+    let active = true;
+    let initialized = false;
+    const queuedUpdates: PrinterHealthSnapshot[] = [];
+    const handleUpdate = (status: PrinterHealthSnapshot) => {
+      const previous = printerStates.current.get(status.printerId);
+      printerStates.current.set(status.printerId, status.state);
+      if (status.state === 'ONLINE') {
+        if (previous && previous !== 'ONLINE') {
+          setFeedback({ type: 'ok', msg: `${status.name} (IP ${status.ip}) è di nuovo raggiungibile.` });
+        }
+        return;
+      }
+      setFeedback({
+        type: status.state === 'WARNING' ? 'ok' : 'err',
+        msg: printerHealthLine(status),
+      });
+    };
+
+    const socket = io();
+    socket.on('printer:status', (status: PrinterHealthSnapshot) => {
+      if (!initialized) queuedUpdates.push(status);
+      else handleUpdate(status);
+    });
+    socket.on('sagra:activated', () => printerStates.current.clear());
+
+    fetch('/api/printers/status', { headers: { Authorization: `Bearer ${store.sessionToken}` } })
+      .then(async (response) => {
+        if (!response.ok) {
+          if (response.status === 401) useOrderStore.getState().logoutUser();
+          throw new Error('Impossibile leggere lo stato delle stampanti.');
+        }
+        return await response.json() as PrinterHealthSnapshot[];
+      })
+      .then((statuses) => {
+        if (!active) return;
+        for (const status of statuses) printerStates.current.set(status.printerId, status.state);
+        const issues = statuses.filter((status) => status.state !== 'ONLINE');
+        if (issues.length > 0) {
+          setFeedback({
+            type: issues.some((status) => status.state !== 'WARNING') ? 'err' : 'ok',
+            msg: issues.map(printerHealthLine).join('\n'),
+          });
+        }
+        initialized = true;
+        for (const update of queuedUpdates.splice(0)) handleUpdate(update);
+      })
+      .catch(() => { initialized = true; });
+
+    return () => { active = false; socket.disconnect(); };
+  }, [store.isAuthenticated, store.sessionToken]);
 
   useEffect(() => {
     if (!store.isAuthenticated || store.userRole !== 'ADMIN') return;
@@ -106,6 +178,8 @@ export default function App() {
   if (store.userRole === 'ADMIN') {
     return (
       <div className="min-h-screen flex flex-col bg-slate-100">
+        {feedback?.type === 'ok' && <InfoDialog title="Stato stampanti" message={feedback.msg} onClose={() => setFeedback(null)}/>}
+        {feedback?.type === 'err' && <ErrorDialog title="Problema stampante" message={feedback.msg} onClose={() => setFeedback(null)}/>}
         <header className="bg-slate-900 text-white px-4 py-4 flex items-center justify-between shadow-md">
           <div>
             <h1 className="font-bold text-lg leading-tight">SAGRA POS · AMMINISTRAZIONE</h1>
@@ -234,8 +308,8 @@ export default function App() {
         </div>
       </header>
 
-      {feedback?.type === 'ok' && <InfoDialog title="Informazione" message={feedback.msg} onClose={() => setFeedback(null)}/>}
-      {feedback?.type === 'err' && <ErrorDialog title="Si è verificato un errore" message={feedback.msg} onClose={() => setFeedback(null)}/>}
+      {feedback?.type === 'ok' && <InfoDialog title={feedback.msg.includes('(IP') ? 'Stato stampanti' : 'Informazione'} message={feedback.msg} onClose={() => setFeedback(null)}/>}
+      {feedback?.type === 'err' && <ErrorDialog title={feedback.msg.includes('(IP') ? 'Problema stampante' : 'Si è verificato un errore'} message={feedback.msg} onClose={() => setFeedback(null)}/>}
 
       {tab === 'POS' ? (
         <PosView

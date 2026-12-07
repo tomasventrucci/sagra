@@ -45,9 +45,10 @@ async function createOrderTransaction(input, io) {
         const updatedStocks = [];
         for (const item of input.items) {
             const prodRes = await client.query(`SELECT p.id, p.name, p.price, p.track_stock, p.stock_qty, p.variation_required, p.department_id, p.category_id,
-                c.is_beverage, d.name AS dept_name, pr.manufacturer, pr.model,
+                c.is_beverage, d.name AS dept_name, d.printer_id, pr.name AS printer_name, pr.manufacturer, pr.model,
                 pr.printer_ip, pr.printer_port, pr.codepage_byte, pr.enable_buzzer, d.print_covers,
-                pp.header_text, pp.footer_text, pp.header_size, pp.order_info_size, pp.items_size, pp.footer_size
+                pp.header_text, pp.footer_text, pp.header_size, pp.order_info_size, pp.items_size, pp.footer_size,
+                pp.receipt_header_text, pp.receipt_footer_text, pp.receipt_header_size, pp.receipt_order_info_size, pp.receipt_items_size, pp.receipt_footer_size
          FROM products p
          JOIN categories c ON p.category_id = c.id
          JOIN departments d ON p.department_id = d.id
@@ -134,7 +135,9 @@ async function createOrderTransaction(input, io) {
         const jobsToPrint = [];
         for (const [deptId, deptItems] of itemsByDept.entries()) {
             const deptInfo = deptItems[0];
-            const document = { lines: [
+            if (Number(orderMode.receipt_replaces_department_id) === deptId)
+                continue;
+            const document = { kind: 'INTERNAL', lines: [
                     { text: `=== ${deptInfo.dept_name.toUpperCase()} ===`, align: 'center', bold: true, section: 'header' },
                     { text: `SERVIZIO: ${orderMode.name.toUpperCase()}`, size: 'double', section: 'orderInfo' },
                 ] };
@@ -154,6 +157,7 @@ async function createOrderTransaction(input, io) {
             }
             const previewText = document.lines.map((line) => line.text).join('\n');
             const printerConfig = {
+                name: deptInfo.printer_name,
                 manufacturer: deptInfo.manufacturer, model: deptInfo.model,
                 printer_ip: deptInfo.printer_ip, printer_port: deptInfo.printer_port,
                 codepage_byte: deptInfo.codepage_byte, enable_buzzer: deptInfo.enable_buzzer,
@@ -161,16 +165,82 @@ async function createOrderTransaction(input, io) {
                     header_text: deptInfo.header_text, footer_text: deptInfo.footer_text,
                     header_size: deptInfo.header_size, order_info_size: deptInfo.order_info_size,
                     items_size: deptInfo.items_size, footer_size: deptInfo.footer_size,
+                    receipt_header_text: deptInfo.receipt_header_text, receipt_footer_text: deptInfo.receipt_footer_text,
+                    receipt_header_size: deptInfo.receipt_header_size, receipt_order_info_size: deptInfo.receipt_order_info_size,
+                    receipt_items_size: deptInfo.receipt_items_size, receipt_footer_size: deptInfo.receipt_footer_size,
                 },
             };
             const rawBuffer = (0, printerService_1.buildPrinterBuffer)(printerConfig, document);
-            const jobRes = await client.query(`INSERT INTO print_jobs (order_id, department_id, job_type, raw_payload, preview_text, document_json)
-         VALUES ($1, $2, 'ORDER_TICKET', $3, $4, $5) RETURNING id`, [orderId, deptId, rawBuffer, previewText, JSON.stringify(document)]);
+            const jobRes = await client.query(`INSERT INTO print_jobs (order_id, department_id, printer_id, job_type, raw_payload, preview_text, document_json)
+         VALUES ($1, $2, $3, 'ORDER_TICKET', $4, $5, $6) RETURNING id`, [orderId, deptId, Number(deptInfo.printer_id), rawBuffer, previewText, JSON.stringify(document)]);
             jobsToPrint.push({
                 jobId: jobRes.rows[0].id,
+                printerId: Number(deptInfo.printer_id),
                 config: printerConfig,
                 buffer: rawBuffer,
             });
+        }
+        if (orderMode.receipt_printer_id) {
+            const receiptPrinterResult = await client.query(`SELECT p.name AS printer_name,p.manufacturer,p.model,p.printer_ip,p.printer_port,p.codepage_byte,p.enable_buzzer,
+          pp.header_text,pp.footer_text,pp.header_size,pp.order_info_size,pp.items_size,pp.footer_size,
+          pp.receipt_header_text,pp.receipt_footer_text,pp.receipt_header_size,pp.receipt_order_info_size,pp.receipt_items_size,pp.receipt_footer_size
+        FROM printers p JOIN print_profiles pp ON pp.id=p.profile_id AND pp.event_id=p.event_id
+        WHERE p.id=$1 AND p.event_id=$2 AND p.is_active=TRUE`, [orderMode.receipt_printer_id, eventId]);
+            if (!receiptPrinterResult.rowCount)
+                throw new Error('La stampante del riepilogo cliente non è disponibile.');
+            const receiptPrinter = receiptPrinterResult.rows[0];
+            const receiptDocument = { kind: 'CUSTOMER_RECEIPT', lines: [
+                    { text: 'RIEPILOGO ORDINE', align: 'center', bold: true, size: 'double', section: 'orderInfo' },
+                    { text: `SERVIZIO: ${orderMode.name.toUpperCase()}`, section: 'orderInfo' },
+                    { text: `Ordine #${dailyNumber} | ${timeStr}`, section: 'orderInfo' },
+                ] };
+            const tableAndCovers = [];
+            if (tableNumber)
+                tableAndCovers.push(`TAVOLO: ${tableNumber}`);
+            if (orderMode.requires_covers)
+                tableAndCovers.push(`COPERTI: ${covers}`);
+            if (tableAndCovers.length)
+                receiptDocument.lines.push({ text: tableAndCovers.join('   |   '), section: 'orderInfo' });
+            if (customerName)
+                receiptDocument.lines.push({ text: `CLIENTE: ${customerName.toUpperCase()}`, section: 'orderInfo' });
+            if (pickupCode)
+                receiptDocument.lines.push({ text: `CERCAPERSONE: ${pickupCode}`, section: 'orderInfo' });
+            receiptDocument.lines.push({ text: `OPERATORE: ${operatorName}`, section: 'orderInfo' }, { text: '------------------------------------------------' }, { text: 'ARTICOLI', bold: true, section: 'items' });
+            for (const item of processedItems) {
+                const unitPrice = Number(item.price);
+                const rowTotal = unitPrice * Number(item.quantity);
+                receiptDocument.lines.push({ text: `${item.quantity}x ${item.name}`, bold: true, section: 'items' });
+                if (item.variationName)
+                    receiptDocument.lines.push({ text: `   Variazione: ${item.variationName}`, section: 'items' });
+                receiptDocument.lines.push({ text: `   ${unitPrice.toFixed(2)} EUR x ${item.quantity} = ${rowTotal.toFixed(2)} EUR`, section: 'items' });
+            }
+            receiptDocument.lines.push({ text: '------------------------------------------------' });
+            if (discountAmount > 0) {
+                const discountLabels = { FREE_DRINKS: 'Omaggio bere', FREE_ALL: 'Omaggio totale', PERCENTAGE: `Sconto ${perc}%` };
+                receiptDocument.lines.push({ text: `${discountLabels[input.discountType] ?? 'Sconto'}: -${discountAmount.toFixed(2)} EUR`, section: 'orderInfo' });
+                if (input.discountReason?.trim())
+                    receiptDocument.lines.push({ text: `Motivo: ${input.discountReason.trim()}`, section: 'orderInfo' });
+            }
+            receiptDocument.lines.push({ text: `TOTALE PAGATO: ${netTotal.toFixed(2)} EUR`, bold: true, size: 'double', section: 'orderInfo' });
+            const receiptPreview = receiptDocument.lines.map((line) => line.text).join('\n');
+            const receiptConfig = {
+                name: receiptPrinter.printer_name,
+                manufacturer: receiptPrinter.manufacturer, model: receiptPrinter.model,
+                printer_ip: receiptPrinter.printer_ip, printer_port: receiptPrinter.printer_port,
+                codepage_byte: receiptPrinter.codepage_byte, enable_buzzer: receiptPrinter.enable_buzzer,
+                profile: {
+                    header_text: receiptPrinter.header_text, footer_text: receiptPrinter.footer_text,
+                    header_size: receiptPrinter.header_size, order_info_size: receiptPrinter.order_info_size,
+                    items_size: receiptPrinter.items_size, footer_size: receiptPrinter.footer_size,
+                    receipt_header_text: receiptPrinter.receipt_header_text, receipt_footer_text: receiptPrinter.receipt_footer_text,
+                    receipt_header_size: receiptPrinter.receipt_header_size, receipt_order_info_size: receiptPrinter.receipt_order_info_size,
+                    receipt_items_size: receiptPrinter.receipt_items_size, receipt_footer_size: receiptPrinter.receipt_footer_size,
+                },
+            };
+            const receiptBuffer = (0, printerService_1.buildPrinterBuffer)(receiptConfig, receiptDocument);
+            const receiptJob = await client.query(`INSERT INTO print_jobs (order_id,printer_id,job_type,raw_payload,preview_text,document_json)
+        VALUES ($1,$2,'CUSTOMER_RECEIPT',$3,$4,$5) RETURNING id`, [orderId, Number(orderMode.receipt_printer_id), receiptBuffer, receiptPreview, JSON.stringify(receiptDocument)]);
+            jobsToPrint.push({ jobId: receiptJob.rows[0].id, printerId: Number(orderMode.receipt_printer_id), config: receiptConfig, buffer: receiptBuffer });
         }
         await client.query('COMMIT');
         // 9. Aggiornamento Real-Time via Socket.io
@@ -178,13 +248,23 @@ async function createOrderTransaction(input, io) {
             io.emit('stock:updated', updatedStocks);
         io.emit('order:created', { orderId, dailyNumber, tableNumber });
         // 10. Invio asincrono tramite il driver associato a marca e modello
+        const printerQueues = new Map();
         for (const job of jobsToPrint) {
-            (0, printerService_1.sendPrinterBuffer)(job.config, job.buffer)
-                .then(() => db_1.pool.query("UPDATE print_jobs SET status = 'PRINTED', printed_at = NOW() WHERE id = $1", [job.jobId]))
-                .catch((err) => {
-                db_1.pool.query("UPDATE print_jobs SET status = 'FAILED', error_message = $1 WHERE id = $2", [err.message, job.jobId]);
-                io.emit('print:failed', { orderId, dailyNumber, error: err.message });
+            const previousJob = printerQueues.get(job.printerId) ?? Promise.resolve();
+            const queuedJob = previousJob.catch(() => undefined).then(async () => {
+                try {
+                    await (0, printerService_1.sendPrinterBuffer)(job.config, job.buffer);
+                    await db_1.pool.query("UPDATE print_jobs SET status = 'PRINTED', printed_at = NOW() WHERE id = $1", [job.jobId]);
+                }
+                catch (err) {
+                    try {
+                        await db_1.pool.query("UPDATE print_jobs SET status = 'FAILED', error_message = $1 WHERE id = $2", [err.message, job.jobId]);
+                    }
+                    catch { /* l'errore di stampa resta segnalato anche se il log non è raggiungibile */ }
+                    io.emit('print:failed', { orderId, dailyNumber, error: err.message });
+                }
             });
+            printerQueues.set(job.printerId, queuedJob);
         }
         return { orderId, dailyNumber, grossTotal, discountAmount, netTotal };
     }

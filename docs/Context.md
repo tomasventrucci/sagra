@@ -29,16 +29,19 @@ Questo file fornisce il contesto architetturale, funzionale e tecnico del proget
    * *Regola magazzino:* Gli omaggi e gli sconti **scalano comunque le giacenze** (`products.stock_qty`).
    * *Sicurezza:* Il calcolo esatto di `gross_total`, `discount_amount` e `net_total` viene sempre ricalcolato e validato lato backend dentro la transazione SQL.
 3. **Concorrenza Giacenze:** La conferma ordine in `server/src/services/orderService.ts` usa transazioni ACID (`BEGIN ... COMMIT`) con row-level locking (`SELECT ... FOR UPDATE OF p`) per impedire giacenze negative in caso di ordini simultanei.
-4. **Stampa multi-modello:** la logica ordine crea documenti ticket strutturati e non contiene comandi ESC/POS. `printerService.ts` seleziona il driver da marca/modello e converte il documento in byte; il trasporto TCP resta separato. I profili controllano separatamente dimensioni header, riepilogo ordine, articoli e footer; header/footer sono inclusi se configurati. I comandi comuni ESC/POS sono personalizzabili nei driver per modello e vanno verificati con stampa reale (codepage, buzzer, taglio e larghezza carta non sono assunti universali).
-5. **UX Mobile Tablet (iPad/Android):** Gli `<input>` devono mantenere `font-size >= 16px` (`text-base` Tailwind) per evitare lo zoom automatico di Safari su iPadOS.
+4. **Stampa multi-modello:** la logica ordine crea documenti ticket strutturati e non contiene comandi ESC/POS. `printerService.ts` seleziona il driver da marca/modello e converte il documento in byte; il trasporto TCP resta separato. Ogni profilo distingue layout di comanda interna e riepilogo cliente; quest'ultimo mostra Tavolo e Coperti sulla stessa riga, eventuali sconti/omaggi e il solo totale pagato. La modalità d’ordine sceglie la stampante del riepilogo e, facoltativamente, quale comanda di reparto sostituire.
+5. **Stato stampanti LAN:** il server interroga le stampanti attive della sagra attiva ogni 30 secondi con `DLE EOT 1–4`; dopo creazione/modifica controlla immediatamente solo la stampante salvata e attende l'esito prima di rispondere, notificando eventuali errori anche se già presenti. Polling e stampe sono serializzati per endpoint IP/porta. `/api/printers/status` restituisce lo snapshot all'utente autenticato. Admin e operatori ricevono popup con nome configurato e IP al login, ai cambi di stato e ai problemi rilevati durante un controllo di configurazione. Gli stati carta vanno interpretati insieme a quello del coperchio: sulle due unità testate l'apertura del coperchio faceva risultare anche il sensore carta come assente.
+   * Verifiche LAN: Sewoo SLK-TS100 `192.168.1.192` e LK-T32EB `192.168.1.194` rispondono a `DLE EOT 1–4`; coperchio aperto → offline/coperchio aperto; richiuso → stato normale. La SLK-TS100 ha inviato ASB spontaneo dopo `GS a 0E`; test concluso con `GS a 00`. Il monitor attuale usa polling e non lascia ASB abilitato.
+6. **UX Mobile Tablet (iPad/Android):** Gli `<input>` devono mantenere `font-size >= 16px` (`text-base` Tailwind) per evitare lo zoom automatico di Safari su iPadOS.
 
 ---
 
 ## 4. Mappa dei File Attuali
-* `server/src/db/init.sql`: Schema SQL multi-sagra: `events` identifica sagre/edizioni; stampanti, profili, reparti, categorie, prodotti e modalità d’ordine sono per `event_id`. Le tabelle `user_category_settings`/`user_category_permissions` e `user_order_modes` applicano categorie e modalità per utente/edizione; gli ordini salvano modalità, snapshot del nome e cercapersone numerico.
+* `server/src/db/init.sql`: Schema SQL multi-sagra: `events` identifica sagre/edizioni; stampanti, profili, reparti, categorie, prodotti e modalità d’ordine sono per `event_id`. Le modalità possono configurare stampante del riepilogo e reparto eventualmente sostituito. Le tabelle `user_category_settings`/`user_category_permissions` e `user_order_modes` applicano categorie e modalità per utente/edizione.
 * `server/src/db/index.ts`: Pool di connessione PostgreSQL (`pg`) con caricamento esplicito di `server/.env` (porta container `5435` / `5432`).
 * `server/src/services/printerService.ts`: interfaccia driver, base ESC/POS, driver registrati per Sewoo SLK-TS100, Sewoo LK-T32EB e generico ESC/POS, costruzione ticket e trasporto TCP.
-* `server/src/services/orderService.ts`: Transazione creazione ordine, calcolo sconti, split comande per reparto e creazione dei documenti ticket indipendenti dal driver.
+* `server/src/services/printerHealthService.ts`: polling ogni 30 secondi con interpretazione di raggiungibilità, offline, carta, coperchio e guasti ESC/POS, con broadcast Socket.io sui cambi di stato.
+* `server/src/services/orderService.ts`: Transazione creazione ordine, calcolo sconti, split comande per reparto, eventuale riepilogo completo cliente e creazione dei documenti ticket indipendenti dal driver.
 * `server/src/server.ts`: Server Express 5 + Socket.io (`GET /api/users`, `POST /api/auth/login`, menu dell’edizione con modalità autorizzate, CRUD admin modalità/assegnazioni, ordini e ristampa autenticati) + erogazione statica `client/dist` (`/{*splat}`).
 * `client/src/store/useOrderStore.ts`: Stato globale sessione utente, modalità display PC/tablet persistita sul dispositivo, ordine in corso persistente su `localStorage` e calcolo totali/sconti client-side.
 * `client/src/components/LoginView.tsx`: Selezione profilo, scelta layout PC/tablet e tastierino PIN a 4 cifre con invio automatico.
@@ -49,11 +52,10 @@ Questo file fornisce il contesto architetturale, funzionale e tecnico del proget
 * `client/src/components/HistoryView.tsx`: Vista storico senza aggiornamento live, filtrata per operatore, con tavolo e cliente in evidenza, riepilogo cumulativo della sagra attiva e ristampa per reparto.
 * `client/src/components/AdminProductsView.tsx`: Gestione admin per edizione di categorie, reparti e articoli: creazione/modifica, ricerca, visibilità, giacenze e variazioni selezionabili nel carrello.
 * `client/src/components/AdminUsersView.tsx`: Gestione admin degli utenti, PIN, ruoli, attivazione, cancellazione e permessi modalità/categorie per sagra.
-* `client/src/components/AdminOrderModesView.tsx`: Creazione, modifica, attivazione e rimozione delle modalità d’ordine e dei requisiti dei campi.
-* `client/src/components/AdminOrderModesView.tsx`: CRUD delle modalità d’ordine dell’edizione e configurazione dei dati richiesti.
-* `client/src/components/AdminPrintersView.tsx`: Schede Stampanti e Profili stampa, CRUD LAN e profili nominati associabili a una stampante, export CSV e intestazione/piè di pagina configurabili.
+* `client/src/components/AdminOrderModesView.tsx`: CRUD delle modalità d’ordine dell’edizione, requisiti dei campi e routing del riepilogo cliente per stampante/reparto.
+* `client/src/components/AdminPrintersView.tsx`: Schede Stampanti e Profili stampa, CRUD LAN e profili nominati associabili a una stampante, export CSV e layout distinti per comanda interna e riepilogo cliente.
 * `client/src/components/AdminEventsView.tsx`: Creazione di nuove edizioni da una sagra sorgente, selezione per la gestione e attivazione del menu visibile agli operatori.
-* `client/src/App.tsx`: Instrada i profili `ADMIN` in un pannello di configurazione dedicato (Articoli, Stampanti, Utenti, Modalità ordine, Statistiche), senza viste Cassa o Storico; mantiene la navigazione POS per gli operatori.
+* `client/src/App.tsx`: Instrada i profili `ADMIN` in un pannello di configurazione dedicato (Articoli, Stampanti, Utenti, Modalità ordine, Statistiche), senza viste Cassa o Storico; mantiene la navigazione POS per gli operatori e mostra i popup per gli stati delle stampanti a tutti gli utenti autenticati.
 
 ---
 
