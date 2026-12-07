@@ -2,6 +2,25 @@
 
 Tutte le modifiche rilevanti, le scelte architetturali e i moduli implementati nel progetto sono documentati in questo file.
 
+## - 2026-12-06 (Popup operativi e conferma coperti a zero)
+* Gli errori della cassa che impediscono la conferma dell'ordine, inclusi campi mancanti, coperti non validi, variazioni obbligatorie e problemi di invio, sono mostrati in un popup rosso con il solo pulsante **OK**.
+* Aggiunti i componenti condivisi `MessageDialog`, `InfoDialog` ed `ErrorDialog`; le notifiche operative in `App` usano popup informativi o di errore.
+* Con coperti pari a zero in una modalità che li richiede, il sistema chiede conferma prima di inviare l'ordine: **Annulla** lascia il carrello modificabile, mentre **Conferma e stampa** procede con l'ordine.
+* Aggiornate le Analisi Funzionale, Tecnica e il contesto di progetto.
+
+## - 2026-12-06 (Dimensioni ticket nei profili stampa)
+* Aggiunte ai profili le dimensioni indipendenti di header, dati riepilogativi ordine, lista articoli e footer, selezionabili tra normale, doppia altezza e doppia altezza/larghezza.
+* Header e footer del profilo sono ora inclusi nei ticket solo quando contengono testo; le dimensioni si applicano anche a prove di stampa, report e ristampe.
+* La ristampa usa le impostazioni del profilo attualmente associato alla stampante. Copiare una sagra duplica anche le nuove preferenze dei profili.
+* Aggiornati `init.sql`, l'Analisi Funzionale, l'Analisi Tecnica e il contesto di progetto.
+
+## - 2026-12-06 (Stampa ESC/POS multi-modello)
+* Introdotto `printerService.ts` con documento ticket strutturato, interfaccia driver, base ESC/POS e trasporto TCP separato.
+* Registrati driver per Sewoo SLK-TS100, Sewoo LK-T32EB e stampanti generiche ESC/POS; i driver Sewoo usano inizialmente il dialetto comune e possono specializzare i comandi per firmware/modello.
+* Aggiunti marca e modello alla configurazione stampanti e alla schermata admin; l'edizione copiata conserva anche questi dati.
+* Comande, ristampe, stampa di prova e report passano dal servizio di stampa. `print_jobs` conserva il documento JSON per ristampe indipendenti dai comandi ESC/POS.
+* Aggiornata l'Analisi Tecnica e il contesto di progetto. Codepage, buzzer e taglio dei due modelli vanno confermati con prove sulle stampanti fisiche.
+
 ## - 2026-12-05 (Modalità d’ordine configurabili)
 * Introdotte le modalità d’ordine per edizione con requisiti configurabili per tavolo, cliente, coperti e cercapersone.
 * Aggiunti permessi e modalità predefinita per operatore/edizione, gestiti dall’admin; le assegnazioni vengono copiate quando si duplica la configurazione di una sagra.

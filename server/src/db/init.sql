@@ -47,6 +47,10 @@ CREATE TABLE print_profiles (
     name VARCHAR(50) NOT NULL,
     header_text TEXT NOT NULL DEFAULT '',
     footer_text TEXT NOT NULL DEFAULT '',
+    header_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (header_size IN ('normal','doubleHeight','double')),
+    order_info_size VARCHAR(20) NOT NULL DEFAULT 'double' CHECK (order_info_size IN ('normal','doubleHeight','double')),
+    items_size VARCHAR(20) NOT NULL DEFAULT 'doubleHeight' CHECK (items_size IN ('normal','doubleHeight','double')),
+    footer_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (footer_size IN ('normal','doubleHeight','double')),
     CONSTRAINT uq_print_profiles_id_event UNIQUE (id, event_id)
 );
 CREATE UNIQUE INDEX uq_print_profiles_event_name ON print_profiles(event_id, lower(btrim(name)));
@@ -88,15 +92,17 @@ CREATE TABLE user_order_modes (
 );
 CREATE UNIQUE INDEX uq_user_order_modes_default ON user_order_modes(event_id,user_id) WHERE is_default=TRUE;
 
--- 1.4 Stampanti Termiche LAN (es. Custom Kube / Q3X / TL80)
+-- 1.4 Stampanti termiche LAN, con driver selezionato per marca e modello
 CREATE TABLE printers (
     id SERIAL PRIMARY KEY,
     event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
     name VARCHAR(50) NOT NULL,
+    manufacturer VARCHAR(30) NOT NULL DEFAULT 'GENERIC',
+    model VARCHAR(40) NOT NULL DEFAULT 'ESC_POS',
     printer_ip VARCHAR(15) NOT NULL,
     printer_port INTEGER NOT NULL DEFAULT 9100,
-    codepage_byte INTEGER NOT NULL DEFAULT 19, -- 19 = 0x13 (CP858 per € e accenti su Custom)
-    enable_buzzer BOOLEAN NOT NULL DEFAULT TRUE, -- Cicalino acustico su stampanti Custom
+    codepage_byte INTEGER NOT NULL DEFAULT 19, -- Parametro del driver ESC/POS selezionato
+    enable_buzzer BOOLEAN NOT NULL DEFAULT TRUE,
     profile_id INTEGER NOT NULL,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     CONSTRAINT uq_printers_event_id UNIQUE (event_id, id),
@@ -237,7 +243,8 @@ CREATE TABLE print_jobs (
     job_type VARCHAR(20) NOT NULL DEFAULT 'ORDER_TICKET' 
         CHECK (job_type IN ('ORDER_TICKET', 'CUSTOMER_RECEIPT', 'ADMIN_REPORT')),
     raw_payload BYTEA, -- Buffer binario ESC/POS pronto per l'invio TCP
-    preview_text TEXT NOT NULL, -- Testo leggibile per debug o anteprima web
+    preview_text TEXT NOT NULL, -- Anteprima testuale per debug e ristampa
+    document_json JSONB, -- Ticket strutturato, indipendente dai comandi specifici del driver
     status VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'PRINTED', 'FAILED')),
     error_message TEXT,
     is_reprint BOOLEAN NOT NULL DEFAULT FALSE,
@@ -319,11 +326,11 @@ SELECT 1,u.id,m.id,
 FROM users u CROSS JOIN order_modes m
 WHERE u.role IN ('OPERATOR','KITCHEN') AND m.event_id=1;
 
--- 4.3 Stampanti Custom LAN
-INSERT INTO printers (event_id, name, printer_ip, printer_port, codepage_byte, enable_buzzer, profile_id) VALUES
-(1, 'Stampante Cucina', '192.168.1.201', 9100, 19, TRUE, (SELECT id FROM print_profiles WHERE event_id=1 AND name='Interno')),
-(1, 'Stampante Griglia', '192.168.1.202', 9100, 19, TRUE, (SELECT id FROM print_profiles WHERE event_id=1 AND name='Interno')),
-(1, 'Stampante Bar', '192.168.1.203', 9100, 19, TRUE, (SELECT id FROM print_profiles WHERE event_id=1 AND name='Interno'));
+-- 4.3 Stampanti Sewoo di esempio (marca/modello selezionano il driver dedicato)
+INSERT INTO printers (event_id, name, manufacturer, model, printer_ip, printer_port, codepage_byte, enable_buzzer, profile_id) VALUES
+(1, 'Stampante Cucina', 'SEWOO', 'SLK-TS100', '192.168.1.201', 9100, 19, TRUE, (SELECT id FROM print_profiles WHERE event_id=1 AND name='Interno')),
+(1, 'Stampante Griglia', 'SEWOO', 'LK-T32EB', '192.168.1.202', 9100, 19, TRUE, (SELECT id FROM print_profiles WHERE event_id=1 AND name='Interno')),
+(1, 'Stampante Bar', 'SEWOO', 'SLK-TS100', '192.168.1.203', 9100, 19, TRUE, (SELECT id FROM print_profiles WHERE event_id=1 AND name='Interno'));
 
 -- 4.4 Reparti e stampante associata
 INSERT INTO departments (event_id, name, printer_id, print_covers) VALUES

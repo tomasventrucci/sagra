@@ -11,7 +11,7 @@ const dotenv_1 = __importDefault(require("dotenv"));
 const crypto_1 = require("crypto");
 const db_1 = require("./db");
 const orderService_1 = require("./services/orderService");
-const customPrinter_1 = require("./services/customPrinter");
+const printerService_1 = require("./services/printerService");
 dotenv_1.default.config();
 const sessions = new Map();
 const app = (0, express_1.default)();
@@ -73,15 +73,33 @@ const validDepartment = (body) => {
 const validPrinter = (body) => {
     const octets = typeof body.printer_ip === 'string' ? body.printer_ip.split('.') : [];
     return typeof body.name === 'string' && body.name.trim().length > 0 && body.name.trim().length <= 50 &&
+        [['GENERIC', 'ESC_POS'], ['SEWOO', 'SLK-TS100'], ['SEWOO', 'LK-T32EB']].some(([manufacturer, model]) => body.manufacturer === manufacturer && body.model === model) &&
         octets.length === 4 && octets.every((octet) => /^\d{1,3}$/.test(octet) && Number(octet) <= 255) &&
         Number.isInteger(Number(body.printer_port)) && Number(body.printer_port) >= 1 && Number(body.printer_port) <= 65535 &&
         Number.isInteger(Number(body.codepage_byte ?? 19)) && Number(body.codepage_byte ?? 19) >= 0 && Number(body.codepage_byte ?? 19) <= 255 &&
         Number.isInteger(Number(body.profile_id)) && Number(body.profile_id) > 0 &&
         typeof body.enable_buzzer === 'boolean' && (body.is_active === undefined || typeof body.is_active === 'boolean');
 };
+const toPrinterConfig = (row) => ({
+    manufacturer: row.manufacturer,
+    model: row.model,
+    printer_ip: row.printer_ip,
+    printer_port: row.printer_port,
+    codepage_byte: row.codepage_byte,
+    enable_buzzer: row.enable_buzzer,
+    profile: {
+        header_text: row.profile_header_text ?? row.header_text ?? '',
+        footer_text: row.profile_footer_text ?? row.footer_text ?? '',
+        header_size: row.profile_header_size ?? row.header_size ?? 'normal',
+        order_info_size: row.profile_order_info_size ?? row.order_info_size ?? 'double',
+        items_size: row.profile_items_size ?? row.items_size ?? 'doubleHeight',
+        footer_size: row.profile_footer_size ?? row.footer_size ?? 'normal',
+    },
+});
 const validPrintProfile = (body) => typeof body.name === 'string' && body.name.trim().length > 0 && body.name.trim().length <= 50 &&
     typeof body.header_text === 'string' && body.header_text.length <= 1000 &&
-    typeof body.footer_text === 'string' && body.footer_text.length <= 1000;
+    typeof body.footer_text === 'string' && body.footer_text.length <= 1000 &&
+    ['header_size', 'order_info_size', 'items_size', 'footer_size'].every((field) => ['normal', 'doubleHeight', 'double'].includes(body[field]));
 const validCategory = (body) => typeof body.name === 'string' && body.name.trim().length > 0 && body.name.trim().length <= 50 &&
     typeof body.color_hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color_hex) &&
     Number.isInteger(Number(body.sort_order)) && Number(body.sort_order) >= 0 && typeof body.is_beverage === 'boolean';
@@ -161,7 +179,7 @@ app.get('/api/admin/menu', requireAdmin, async (req, res) => {
     try {
         const [categories, departments, products, printers] = await Promise.all([
             db_1.pool.query('SELECT id, name, color_hex, sort_order, is_beverage FROM categories WHERE event_id=$1 ORDER BY sort_order, name', [eventId]),
-            db_1.pool.query(`SELECT d.id, d.name, d.printer_id, p.name AS printer_name, p.printer_ip, p.printer_port,
+            db_1.pool.query(`SELECT d.id, d.name, d.printer_id, p.name AS printer_name, p.manufacturer, p.model, p.printer_ip, p.printer_port,
                          p.codepage_byte, p.enable_buzzer, d.print_covers, d.is_active
                   FROM departments d JOIN printers p ON p.id=d.printer_id WHERE d.event_id=$1 ORDER BY d.name`, [eventId]),
             db_1.pool.query(`SELECT p.id, p.category_id, p.department_id, p.name, p.price, p.track_stock, p.stock_qty, p.variation_required,
@@ -170,7 +188,7 @@ app.get('/api/admin/menu', requireAdmin, async (req, res) => {
                            ORDER BY v.sort_order, v.id) FILTER (WHERE v.id IS NOT NULL), '[]'::json) AS variations
                   FROM products p LEFT JOIN product_variations v ON v.product_id = p.id
                   WHERE p.event_id=$1 GROUP BY p.id ORDER BY p.sort_order, p.name`, [eventId]),
-            db_1.pool.query('SELECT id, name, printer_ip, printer_port, codepage_byte, enable_buzzer, is_active FROM printers WHERE event_id=$1 ORDER BY name', [eventId]),
+            db_1.pool.query('SELECT id,name,manufacturer,model,printer_ip,printer_port,codepage_byte,enable_buzzer,is_active FROM printers WHERE event_id=$1 ORDER BY name', [eventId]),
         ]);
         res.json({ categories: categories.rows, departments: departments.rows, products: products.rows, printers: printers.rows });
     }
@@ -276,19 +294,20 @@ app.post('/api/admin/events', requireAdmin, async (req, res) => {
         const newId = Number(created.rows[0].id);
         const copied = { printers: 0, departments: 0, categories: 0, products: 0, printProfiles: 0, orderModes: 0 };
         if (copyConfiguration) {
-            const sourceProfiles = await client.query('SELECT id,name,header_text,footer_text FROM print_profiles WHERE event_id=$1 ORDER BY id', [sourceId]);
+            const sourceProfiles = await client.query('SELECT id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size FROM print_profiles WHERE event_id=$1 ORDER BY id', [sourceId]);
             copied.printProfiles = sourceProfiles.rowCount ?? 0;
             const profileMap = new Map();
             for (const profile of sourceProfiles.rows) {
-                const copy = await client.query('INSERT INTO print_profiles (event_id,name,header_text,footer_text) VALUES ($1,$2,$3,$4) RETURNING id', [newId, profile.name, profile.header_text, profile.footer_text]);
+                const copy = await client.query(`INSERT INTO print_profiles (event_id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, [newId, profile.name, profile.header_text, profile.footer_text, profile.header_size, profile.order_info_size, profile.items_size, profile.footer_size]);
                 profileMap.set(Number(profile.id), Number(copy.rows[0].id));
             }
             const printerMap = new Map();
             const oldPrinters = await client.query('SELECT * FROM printers WHERE event_id=$1 ORDER BY id', [sourceId]);
             copied.printers = oldPrinters.rowCount ?? 0;
             for (const printer of oldPrinters.rows) {
-                const copy = await client.query(`INSERT INTO printers (event_id,name,printer_ip,printer_port,codepage_byte,enable_buzzer,profile_id,is_active)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, [newId, printer.name, printer.printer_ip, printer.printer_port, printer.codepage_byte, printer.enable_buzzer, profileMap.get(Number(printer.profile_id)), printer.is_active]);
+                const copy = await client.query(`INSERT INTO printers (event_id,name,manufacturer,model,printer_ip,printer_port,codepage_byte,enable_buzzer,profile_id,is_active)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`, [newId, printer.name, printer.manufacturer, printer.model, printer.printer_ip, printer.printer_port, printer.codepage_byte, printer.enable_buzzer, profileMap.get(Number(printer.profile_id)), printer.is_active]);
                 printerMap.set(Number(printer.id), Number(copy.rows[0].id));
             }
             const departmentMap = new Map();
@@ -778,7 +797,7 @@ app.get('/api/admin/printers', requireAdmin, async (_req, res) => {
         return;
     }
     try {
-        const result = await db_1.pool.query(`SELECT p.id,p.name,p.printer_ip,p.printer_port,p.codepage_byte,p.enable_buzzer,p.is_active,p.profile_id,pr.name AS profile_name
+        const result = await db_1.pool.query(`SELECT p.id,p.name,p.manufacturer,p.model,p.printer_ip,p.printer_port,p.codepage_byte,p.enable_buzzer,p.is_active,p.profile_id,pr.name AS profile_name
     FROM printers p JOIN print_profiles pr ON pr.id=p.profile_id AND pr.event_id=p.event_id WHERE p.event_id=$1 ORDER BY p.name`, [eventId]);
         res.json(result.rows);
     }
@@ -796,14 +815,14 @@ app.post('/api/admin/printers', requireAdmin, async (req, res) => {
         res.status(400).json({ error: 'Controlla nome, IP, porta e parametri della stampante.' });
         return;
     }
-    const { name, printer_ip, printer_port, codepage_byte, enable_buzzer, profile_id } = req.body;
+    const { name, manufacturer, model, printer_ip, printer_port, codepage_byte, enable_buzzer, profile_id } = req.body;
     try {
         const profile = await db_1.pool.query('SELECT id FROM print_profiles WHERE id=$1 AND event_id=$2', [Number(profile_id), eventId]);
         if (!profile.rowCount) {
             res.status(400).json({ error: 'Seleziona un profilo di stampa appartenente a questa sagra.' });
             return;
         }
-        const result = await db_1.pool.query('INSERT INTO printers (event_id,name,printer_ip,printer_port,codepage_byte,enable_buzzer,profile_id) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *', [eventId, name.trim(), printer_ip, Number(printer_port), Number(codepage_byte ?? 19), enable_buzzer, Number(profile_id)]);
+        const result = await db_1.pool.query('INSERT INTO printers (event_id,name,manufacturer,model,printer_ip,printer_port,codepage_byte,enable_buzzer,profile_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *', [eventId, name.trim(), manufacturer, model, printer_ip, Number(printer_port), Number(codepage_byte ?? 19), enable_buzzer, Number(profile_id)]);
         io.emit('menu:updated');
         res.status(201).json(result.rows[0]);
     }
@@ -822,7 +841,7 @@ app.put('/api/admin/printers/:id', requireAdmin, async (req, res) => {
         res.status(400).json({ error: 'Controlla i dati della stampante.' });
         return;
     }
-    const { name, printer_ip, printer_port, codepage_byte, enable_buzzer, is_active, profile_id } = req.body;
+    const { name, manufacturer, model, printer_ip, printer_port, codepage_byte, enable_buzzer, is_active, profile_id } = req.body;
     try {
         const profile = await db_1.pool.query('SELECT id FROM print_profiles WHERE id=$1 AND event_id=$2', [Number(profile_id), eventId]);
         if (!profile.rowCount) {
@@ -836,7 +855,7 @@ app.put('/api/admin/printers/:id', requireAdmin, async (req, res) => {
                 return;
             }
         }
-        const result = await db_1.pool.query('UPDATE printers SET name=$1, printer_ip=$2, printer_port=$3, codepage_byte=$4, enable_buzzer=$5, profile_id=$6, is_active=$7 WHERE id=$8 AND event_id=$9 RETURNING *', [name.trim(), printer_ip, Number(printer_port), Number(codepage_byte ?? 19), enable_buzzer, Number(profile_id), is_active !== false, printerId, eventId]);
+        const result = await db_1.pool.query('UPDATE printers SET name=$1,manufacturer=$2,model=$3,printer_ip=$4,printer_port=$5,codepage_byte=$6,enable_buzzer=$7,profile_id=$8,is_active=$9 WHERE id=$10 AND event_id=$11 RETURNING *', [name.trim(), manufacturer, model, printer_ip, Number(printer_port), Number(codepage_byte ?? 19), enable_buzzer, Number(profile_id), is_active !== false, printerId, eventId]);
         if (!result.rowCount) {
             res.status(404).json({ error: 'Stampante non trovata.' });
             return;
@@ -879,7 +898,7 @@ app.get('/api/admin/print-profiles', requireAdmin, async (req, res) => {
         return;
     }
     try {
-        const result = await db_1.pool.query(`SELECT pr.id,pr.name,pr.header_text,pr.footer_text,COUNT(p.id)::integer AS printer_count
+        const result = await db_1.pool.query(`SELECT pr.id,pr.name,pr.header_text,pr.footer_text,pr.header_size,pr.order_info_size,pr.items_size,pr.footer_size,COUNT(p.id)::integer AS printer_count
       FROM print_profiles pr LEFT JOIN printers p ON p.profile_id=pr.id AND p.event_id=pr.event_id
       WHERE pr.event_id=$1 GROUP BY pr.id ORDER BY pr.name`, [eventId]);
         res.json(result.rows);
@@ -895,7 +914,8 @@ app.post('/api/admin/print-profiles', requireAdmin, async (req, res) => {
         return;
     }
     try {
-        const result = await db_1.pool.query('INSERT INTO print_profiles (event_id,name,header_text,footer_text) VALUES ($1,$2,$3,$4) RETURNING id,name,header_text,footer_text', [eventId, req.body.name.trim(), req.body.header_text, req.body.footer_text]);
+        const result = await db_1.pool.query(`INSERT INTO print_profiles (event_id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size`, [eventId, req.body.name.trim(), req.body.header_text, req.body.footer_text, req.body.header_size, req.body.order_info_size, req.body.items_size, req.body.footer_size]);
         res.status(201).json({ ...result.rows[0], printer_count: 0 });
     }
     catch (err) {
@@ -910,7 +930,8 @@ app.put('/api/admin/print-profiles/:id', requireAdmin, async (req, res) => {
         return;
     }
     try {
-        const result = await db_1.pool.query('UPDATE print_profiles SET name=$1,header_text=$2,footer_text=$3 WHERE id=$4 AND event_id=$5 RETURNING id,name,header_text,footer_text', [req.body.name.trim(), req.body.header_text, req.body.footer_text, profileId, eventId]);
+        const result = await db_1.pool.query(`UPDATE print_profiles SET name=$1,header_text=$2,footer_text=$3,header_size=$4,order_info_size=$5,items_size=$6,footer_size=$7
+      WHERE id=$8 AND event_id=$9 RETURNING id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size`, [req.body.name.trim(), req.body.header_text, req.body.footer_text, req.body.header_size, req.body.order_info_size, req.body.items_size, req.body.footer_size, profileId, eventId]);
         if (!result.rowCount) {
             res.status(404).json({ error: 'Profilo non trovato.' });
             return;
@@ -954,14 +975,24 @@ app.post('/api/admin/printers/:id/test', requireAdmin, async (req, res) => {
         return;
     }
     try {
-        const result = await db_1.pool.query('SELECT name, printer_ip, printer_port, codepage_byte, enable_buzzer FROM printers WHERE id=$1 AND event_id=$2', [printerId, eventId]);
+        const result = await db_1.pool.query(`SELECT p.name,p.manufacturer,p.model,p.printer_ip,p.printer_port,p.codepage_byte,p.enable_buzzer,
+              pp.header_text AS profile_header_text,pp.footer_text AS profile_footer_text,
+              pp.header_size AS profile_header_size,pp.order_info_size AS profile_order_info_size,
+              pp.items_size AS profile_items_size,pp.footer_size AS profile_footer_size
+       FROM printers p JOIN print_profiles pp ON pp.id=p.profile_id AND pp.event_id=p.event_id
+       WHERE p.id=$1 AND p.event_id=$2`, [printerId, eventId]);
         if (!result.rowCount) {
             res.status(404).json({ error: 'Stampante non trovata.' });
             return;
         }
         const printer = result.rows[0];
-        const sample = `\x1Ba\x01\x1BE\x01TEST STAMPANTE\x1BE\x00\n${printer.name}\nConnessione LAN OK\n\nData: ${new Date().toLocaleString('it-IT')}\n`;
-        await (0, customPrinter_1.sendToCustomPrinter)(printer.printer_ip, printer.printer_port, (0, customPrinter_1.buildCustomTicketBuffer)(sample, printer.codepage_byte, printer.enable_buzzer));
+        const sample = { lines: [
+                { text: 'TEST STAMPANTE', align: 'center', bold: true, section: 'header' },
+                { text: printer.name, section: 'orderInfo' }, { text: `${printer.manufacturer} ${printer.model}`, section: 'orderInfo' },
+                { text: 'Connessione LAN OK', section: 'items' }, { text: '' },
+                { text: `Data: ${new Date().toLocaleString('it-IT')}`, section: 'footer' },
+            ] };
+        await (0, printerService_1.printDocument)(toPrinterConfig(printer), sample);
         res.json({ message: `Stampa di prova inviata a ${printer.name}.` });
     }
     catch (err) {
@@ -1129,7 +1160,11 @@ app.post('/api/admin/reports/print', requireAdmin, async (req, res) => {
             res.status(400).json({ error: 'Per la chiusura turno seleziona almeno un operatore.' });
             return;
         }
-        const printerResult = await db_1.pool.query('SELECT * FROM printers WHERE id=$1 AND event_id=$2 AND is_active=TRUE', [Number(printerId), Number(req.body.eventId)]);
+        const printerResult = await db_1.pool.query(`SELECT p.*,pp.header_text AS profile_header_text,pp.footer_text AS profile_footer_text,
+        pp.header_size AS profile_header_size,pp.order_info_size AS profile_order_info_size,
+        pp.items_size AS profile_items_size,pp.footer_size AS profile_footer_size
+      FROM printers p JOIN print_profiles pp ON pp.id=p.profile_id AND pp.event_id=p.event_id
+      WHERE p.id=$1 AND p.event_id=$2 AND p.is_active=TRUE`, [Number(printerId), Number(req.body.eventId)]);
         if (!printerResult.rowCount) {
             res.status(400).json({ error: 'Stampante non trovata o inattiva.' });
             return;
@@ -1153,7 +1188,15 @@ app.post('/api/admin/reports/print', requireAdmin, async (req, res) => {
             for (const row of report.products)
                 lines.push(`${row.quantity}x ${row.product_name}${row.variation_name ? ` - ${row.variation_name}` : ''} ${money(row.gross_value)}`);
         }
-        await (0, customPrinter_1.sendToCustomPrinter)(printer.printer_ip, printer.printer_port, (0, customPrinter_1.buildCustomTicketBuffer)(lines.join('\n'), printer.codepage_byte, printer.enable_buzzer));
+        const document = (0, printerService_1.plainTextDocument)(lines.join('\n'));
+        if (document.lines[0])
+            document.lines[0].section = 'header';
+        const articleHeading = lines.indexOf('ARTICOLI');
+        if (articleHeading >= 0) {
+            for (let index = articleHeading + 1; index < document.lines.length; index += 1)
+                document.lines[index].section = 'items';
+        }
+        await (0, printerService_1.printDocument)(toPrinterConfig(printer), document);
         res.json({ message: 'Report inviato alla stampante.' });
     }
     catch (err) {
@@ -1341,11 +1384,15 @@ app.post('/api/orders/:id/reprint', async (req, res) => {
             res.status(404).json({ error: 'Ordine non trovato nella sagra attiva.' });
             return;
         }
-        const originals = await client.query(`SELECT pj.department_id, pj.preview_text, d.name AS department_name,
-        p.printer_ip, p.printer_port, p.codepage_byte, p.enable_buzzer
+        const originals = await client.query(`SELECT pj.department_id,pj.preview_text,pj.document_json,d.name AS department_name,
+        p.manufacturer,p.model,p.printer_ip,p.printer_port,p.codepage_byte,p.enable_buzzer,
+        pp.header_text AS profile_header_text,pp.footer_text AS profile_footer_text,
+        pp.header_size AS profile_header_size,pp.order_info_size AS profile_order_info_size,
+        pp.items_size AS profile_items_size,pp.footer_size AS profile_footer_size
       FROM print_jobs pj
       JOIN departments d ON d.id=pj.department_id AND d.is_active=TRUE
       JOIN printers p ON p.id=d.printer_id AND p.is_active=TRUE
+      JOIN print_profiles pp ON pp.id=p.profile_id AND pp.event_id=p.event_id
       WHERE pj.order_id=$1 AND pj.job_type='ORDER_TICKET' AND pj.is_reprint=FALSE
       ORDER BY d.name`, [orderId]);
         if (!originals.rowCount) {
@@ -1353,22 +1400,24 @@ app.post('/api/orders/:id/reprint', async (req, res) => {
             return;
         }
         const jobs = originals.rows.map((row) => {
-            const marker = `${customPrinter_1.CUSTOM_CMD.ALIGN_CENTER}${customPrinter_1.CUSTOM_CMD.BOLD_ON}*** RISTAMPA ***${customPrinter_1.CUSTOM_CMD.BOLD_OFF}\n${customPrinter_1.CUSTOM_CMD.ALIGN_LEFT}`;
-            const previewText = `${marker}${row.preview_text}`;
+            const document = row.document_json;
+            document.lines.unshift({ text: '*** RISTAMPA ***', align: 'center', bold: true });
+            const previewText = document.lines.map((line) => line.text).join('\n');
+            const config = toPrinterConfig(row);
             return {
                 departmentId: row.department_id,
                 departmentName: row.department_name,
-                ip: row.printer_ip,
-                port: row.printer_port,
-                buffer: (0, customPrinter_1.buildCustomTicketBuffer)(previewText, row.codepage_byte, row.enable_buzzer),
-                previewText
+                config,
+                document,
+                buffer: (0, printerService_1.buildPrinterBuffer)(config, document),
+                previewText,
             };
         });
         await client.query('BEGIN');
         const jobIds = [];
         for (const job of jobs) {
-            const result = await client.query(`INSERT INTO print_jobs (order_id,department_id,job_type,raw_payload,preview_text,is_reprint)
-        VALUES ($1,$2,'ORDER_TICKET',$3,$4,TRUE) RETURNING id`, [orderId, job.departmentId, job.buffer, job.previewText]);
+            const result = await client.query(`INSERT INTO print_jobs (order_id,department_id,job_type,raw_payload,preview_text,document_json,is_reprint)
+        VALUES ($1,$2,'ORDER_TICKET',$3,$4,$5,TRUE) RETURNING id`, [orderId, job.departmentId, job.buffer, job.previewText, JSON.stringify(job.document)]);
             jobIds.push(result.rows[0].id);
         }
         await client.query('COMMIT');
@@ -1376,7 +1425,7 @@ app.post('/api/orders/:id/reprint', async (req, res) => {
         clientReleased = true;
         const outcomes = await Promise.all(jobs.map(async (job, index) => {
             try {
-                await (0, customPrinter_1.sendToCustomPrinter)(job.ip, job.port, job.buffer);
+                await (0, printerService_1.sendPrinterBuffer)(job.config, job.buffer);
                 await db_1.pool.query("UPDATE print_jobs SET status='PRINTED',printed_at=NOW() WHERE id=$1", [jobIds[index]]);
                 return { department: job.departmentName, ok: true };
             }

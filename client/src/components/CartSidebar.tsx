@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Trash2, Percent, ChevronDown, X } from 'lucide-react';
 import { useOrderStore, type DiscountType } from '../store/useOrderStore';
+import { ConfirmationDialog } from './MessageDialog';
 
 
 interface Props {
@@ -20,6 +21,7 @@ const DISCOUNT_OPTIONS: { type: DiscountType; label: string }[] = [
 
 export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false, isOpen = true, onClose }: Props) {
   const [loading, setLoading] = useState(false);
+  const [coversWarningOpen, setCoversWarningOpen] = useState(false);
   const [discountOpen, setDiscountOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<{ productId: number; variationId: number | null; variationName: string } | null>(null);
   const [variationApplyChoice, setVariationApplyChoice] = useState<{ productId: number; productName: string; fromId: number | null; toId: number | null; toName: string; quantity: number } | null>(null);
@@ -71,6 +73,16 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
       return;
     }
 
+    if (selectedMode.requires_covers && store.covers === 0) {
+      setCoversWarningOpen(true);
+      return;
+    }
+
+    await submitOrder();
+  };
+
+  const submitOrder = async () => {
+    if (!selectedMode) return;
     setLoading(true);
     try {
       const res = await fetch('/api/orders', {
@@ -114,6 +126,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
 
   return (
     <>
+    {coversWarningOpen && <ConfirmationDialog title="Coperti pari a zero" message="Per questo ordine hai indicato 0 coperti. Vuoi proseguire con la conferma e la stampa?" cancelLabel="Annulla" confirmLabel="Conferma e stampa" onCancel={() => setCoversWarningOpen(false)} onConfirm={() => { setCoversWarningOpen(false); void submitOrder(); }}/>}
     {mobileLayout && <button type="button" aria-label="Chiudi carrello" onClick={onClose} className="fixed inset-0 z-40 bg-slate-950/50"/>}
     <div className={mobileLayout ? 'fixed inset-x-0 bottom-0 z-50 max-h-[88dvh] overflow-y-auto rounded-t-2xl bg-white p-3 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl' : 'lg:col-span-5 lg:sticky lg:top-3 lg:h-[calc(100dvh-5rem)] lg:min-h-0 bg-white rounded-xl shadow-sm p-3 flex flex-col overflow-hidden'}>
       <div className={mobileLayout ? '' : 'flex min-h-0 flex-1 flex-col'}>

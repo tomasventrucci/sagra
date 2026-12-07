@@ -1,0 +1,10 @@
+- Stampare riepilogo dell'ordine anche con i prezzi da consegnare al cliente. L'idea può essere quella di non stampare ad esempio lo scontrino del bere nella stampante del bere ma di sostituirlo con il riepilogo di tutto l'ordine.
+- Sistemare menù utenti ********************
+- Aggiungere super admin che gestisce cosa puo vedere l'admin
+- scontrino di riepilogo in alternativa a quello del reparto
+- gestione stampanti strutturata*********************
+- scorporare init.sql da inserimento dati
+- dimensioni caratteri scontrino ******************
+- struttura popup per gli errori generico ***************
+- controllo in caso di coperti = 0 ******************
+- errori che rimangono mostrati a video, cache?

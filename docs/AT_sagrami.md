@@ -1,8 +1,8 @@
-# Documento di Analisi Tecnica (Rev. 2.1): Software Gestionale per Sagre
+# Documento di Analisi Tecnica (Rev. 2.4): Software Gestionale per Sagre
 
 | Attributo | Dettaglio |
 |---|---|
-| Versione | 2.1 (Modalità d’ordine per edizione, permessi operatore e cercapersone) |
+| Versione | 2.4 (Popup operativi e conferma dei coperti a zero) |
 | Stack Frontend | React 18+ (TypeScript), Vite, Tailwind CSS, Zustand (State + Persist), Socket.io-client |
 | Stack Backend | Node.js (LTS), Express / Fastify, TypeScript, Socket.io, pg (node-postgres) |
 | Database | PostgreSQL 15+ (con supporto transazioni ACID e Row-Level Locking) |
@@ -19,7 +19,21 @@ L'intero ecosistema gira all'interno della rete locale della sagra, eliminando q
 
 ## 2. Schema del Database (PostgreSQL)
 
-La tabella `print_profiles` memorizza per ogni edizione profili nominati e modificabili, con i testi `header_text` e `footer_text`. Ogni stampante referenzia un profilo della stessa edizione tramite `profile_id`; il vincolo impedisce la cancellazione di un profilo ancora usato. I profili iniziali Interno ed Esterno possono essere modificati o rimossi se non assegnati.
+La tabella `print_profiles` memorizza per ogni edizione profili nominati e modificabili, i testi `header_text` e `footer_text` e le dimensioni `header_size`, `order_info_size`, `items_size` e `footer_size`. Le dimensioni ammesse sono `normal`, `doubleHeight` e `double` (doppia altezza e larghezza); i default mantengono riepilogo e lista articoli più evidenti. Header e footer vengono inclusi solo se il relativo testo è valorizzato. Ogni stampante referenzia un profilo della stessa edizione tramite `profile_id`; il vincolo impedisce la cancellazione di un profilo ancora usato. La duplicazione dell'edizione copia anche testi e dimensioni del profilo.
+
+```sql
+CREATE TABLE print_profiles (
+    id SERIAL PRIMARY KEY,
+    event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    name VARCHAR(50) NOT NULL,
+    header_text TEXT NOT NULL DEFAULT '',
+    footer_text TEXT NOT NULL DEFAULT '',
+    header_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (header_size IN ('normal','doubleHeight','double')),
+    order_info_size VARCHAR(20) NOT NULL DEFAULT 'double' CHECK (order_info_size IN ('normal','doubleHeight','double')),
+    items_size VARCHAR(20) NOT NULL DEFAULT 'doubleHeight' CHECK (items_size IN ('normal','doubleHeight','double')),
+    footer_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (footer_size IN ('normal','doubleHeight','double'))
+);
+```
 
 Le restrizioni di menu sono per utente ed edizione: `user_category_settings` abilita la modalità limitata e `user_category_permissions` elenca le categorie permesse. In assenza di una modalità limitata l'utente vede tutte le categorie; gli amministratori vedono sempre il menu completo. Menu e creazione ordine applicano entrambi il controllo.
 
@@ -52,15 +66,25 @@ CREATE TABLE users (
     is_active BOOLEAN DEFAULT TRUE
 );
 
--- 3. Reparti e Stampanti LAN
-CREATE TABLE departments (
+-- 3. Stampanti LAN e reparti
+CREATE TABLE printers (
     id SERIAL PRIMARY KEY,
-    name VARCHAR(50) NOT NULL, -- es. "Cucina", "Griglia", "Bar"
-    printer_ip VARCHAR(15) NOT NULL, -- es. "192.168.1.201"
-    printer_port INTEGER DEFAULT 9100,
-    print_covers BOOLEAN DEFAULT FALSE -- TRUE per Bar/Sala (per preparare i bicchieri)
+    name VARCHAR(50) NOT NULL,
+    manufacturer VARCHAR(30) NOT NULL, -- es. SEWOO, GENERIC
+    model VARCHAR(40) NOT NULL, -- es. SLK-TS100, LK-T32EB, ESC_POS
+    printer_ip VARCHAR(15) NOT NULL,
+    printer_port INTEGER NOT NULL DEFAULT 9100,
+    codepage_byte INTEGER NOT NULL DEFAULT 19,
+    enable_buzzer BOOLEAN NOT NULL DEFAULT TRUE,
+    profile_id INTEGER NOT NULL
 );
 
+CREATE TABLE departments (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(50) NOT NULL, -- es. Cucina, Griglia, Bar
+    printer_id INTEGER NOT NULL REFERENCES printers(id) ON DELETE RESTRICT,
+    print_covers BOOLEAN NOT NULL DEFAULT FALSE
+);
 -- 4. Categorie Menu
 CREATE TABLE categories (
     id SERIAL PRIMARY KEY,
@@ -142,7 +166,9 @@ CREATE TABLE print_jobs (
     id SERIAL PRIMARY KEY,
     order_id INTEGER REFERENCES orders(id) ON DELETE CASCADE,
     department_id INTEGER REFERENCES departments(id), -- NULL se scontrino riepilogativo
-    payload_text TEXT NOT NULL,
+    raw_payload BYTEA, -- Buffer ESC/POS già prodotto dal driver
+    preview_text TEXT NOT NULL,
+    document_json JSONB, -- Ticket strutturato, indipendente dal modello
     status VARCHAR(20) DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'PRINTED', 'FAILED')),
     is_reprint BOOLEAN DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
@@ -211,33 +237,14 @@ try {
 }
 ```
 
-### 3.2 Servizio di Stampa Termica LAN (Hardware Custom - ESC/POS)
-Il backend comunica direttamente con le stampanti termiche **Custom** (es. serie Kube, Q3X, TL80) tramite socket TCP grezzo (`net` di Node.js) sulla porta `9100`, utilizzando il set di comandi **ESC/POS** in emulazione nativa Custom.
+### 3.2 Servizio di stampa LAN multi-modello (ESC/POS)
+La logica di stampa è isolata in `server/src/services/printerService.ts`. Il resto del backend costruisce un `PrintDocument` composto da righe testuali e proprietà semantiche (allineamento, grassetto e dimensione); non inserisce comandi ESC/POS nel testo e non conosce marca o modello.
 
-* **Prerequisiti Hardware Custom:** Verificare tramite scontrino di autotest (accensione con tasto `FEED` premuto) che l'emulazione sia impostata su `ESC/POS`, che il DHCP sia disabilitato (IP statico assegnato) e che la velocità di stampa sia adeguata alla carta termica utilizzata.
-* **Accorgimenti Specifici:**
-  * Inserimento di 4 avanzamenti riga (`\n\n\n\n`) prima del comando di taglio per allineare correttamente il testo alla lama della taglierina Custom.
-  * Supporto al cicalino interno (buzzer) per segnalare acusticamente l'arrivo della comanda in cucina e al bar.
+Il servizio usa un'interfaccia `PrinterDriver` per convertire il documento in buffer binari. `GenericEscPosDriver` implementa il set comune di inizializzazione, allineamento, dimensione, codepage, buzzer e taglio. Driver registrati per marca/modello possono specializzare il dialetto o le capacità senza modificare la cassa. Sono registrati `SEWOO/SLK-TS100`, `SEWOO/LK-T32EB` e `GENERIC/ESC_POS`; i due profili Sewoo riusano attualmente il dialetto ESC/POS comune. Le eventuali differenze di firmware vanno isolate nel driver interessato e verificate con una stampa di prova sul dispositivo.
 
-```typescript
-import net from 'net';
-import iconv from 'iconv-lite';
+Il trasporto TCP (`net.Socket`) è separato dalla costruzione del buffer. La configurazione `printers.manufacturer` e `printers.model` seleziona il driver; `codepage_byte` e `enable_buzzer` sono opzioni della stampante. `print_jobs.document_json` conserva il documento strutturato per consentire ristampe con il driver e il modello configurati al momento della ristampa, mentre `raw_payload` conserva i byte della stampa originaria per audit.
 
-const ESC = '\x1B';
-const GS = '\x1D';
-const CMD = {
-  INIT: `${ESC}@`,
-  CODEPAGE_CP858: `${ESC}t\x13`, // Codepage 19 (CP858) per € e accenti su firmware Custom
-  ALIGN_CENTER: `${ESC}a\x01`,
-  ALIGN_LEFT: `${ESC}a\x00`,
-  BOLD_ON: `${ESC}E\x01`,
-  BOLD_OFF: `${ESC}E\x00`,
-  DOUBLE_SIZE: `${GS}!\x11`,      // Doppia altezza e doppia larghezza
-  NORMAL_SIZE: `${GS}!\x00`,
-  BEEP: `${ESC}B\x03\x02`,        // 3 bip brevi (su modelli Custom dotati di buzzer)
-  FEED_AND_CUT: `\n\n\n\n${GS}V\x42\x00` // Avanzamento carta + taglio parziale Custom
-};
-
+In fase di configurazione verificare indirizzo IP/porta, codepage, larghezza carta, buzzer e modalità di taglio con l'autotest e il manuale del modello. ESC/POS fornisce una base comune, ma non garantisce che ogni comando opzionale o valore di codepage sia implementato allo stesso modo da tutti i firmware.
 ### 3.3 Template Ticket ESC/POS (80mm - 48 caratteri per riga)
 
 **Esempio Ticket Reparto (Bar / Cucina):**
@@ -352,6 +359,8 @@ Nel carrello, quando si assegna una variazione a una riga con quantità superior
 - `/login`: Griglia pulsanti con i nomi degli operatori attivi + tastierino numerico PIN a 4 cifre.
 - `/pos` (Vista Operatore / Cassa Fissa):
   - Header ordine: selezione delle modalità permesse all’utente; visualizza e richiede solo i campi previsti, incluso il cercapersone con tastierino numerico. Tavolo richiede tavolo/cliente/coperti (default `0` ammesso); Banco non richiede dati aggiuntivi; Asporto richiede il codice numerico cercapersone.
+  - I messaggi di errore del flusso ordine vengono resi tramite `ErrorDialog`, popup interno rosso con solo **OK**. Gli esiti informativi e gli errori operativi già gestiti da `App` usano rispettivamente `InfoDialog` ed `ErrorDialog`, entrambi basati sul layout condiviso `MessageDialog` e non chiudibili cliccando fuori o premendo Escape.
+  - Se la modalità richiede i coperti e `covers === 0`, `CartSidebar` interrompe il submit e apre `ConfirmationDialog`. **Annulla** chiude il popup senza inviare l'ordine e mantiene il carrello modificabile; **Conferma e stampa** richiama l'invio ordine. La conferma è distinta dal popup informativo standard, che espone solo **OK**.
   - Per Tavolo il focus iniziale va a Tavolo; **Invio/OK** sposta il focus su Cliente e Coperti.
   - Corpo centrale: Tab categorie colorate + griglia pulsanti prodotti touch-friendly.
   - Pannello Carrello PC: altezza vincolata al viewport; la lista righe scorre internamente e sconti, pagamento, totale e conferma restano visibili. Su tablet/smartphone il carrello mantiene il drawer scorrevole.

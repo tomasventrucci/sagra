@@ -8,7 +8,7 @@ Questo file fornisce il contesto architetturale, funzionale e tecnico del proget
 * **Scopo:** Gestionale per sagre ed eventi gastronomici ottimizzato per presa ordini al tavolo tramite tablet (Android/iPad) via browser e cassa fissa.
 * **Ambiente di Produzione:** PC **Windows 10** che funge contemporaneamente da server locale (Node.js + PostgreSQL) e da postazione cassa fissa (browser in modalità Kiosk).
 * **Architettura Offline-First (LAN):** Nessuna dipendenza da servizi cloud esterni. Il backend Node.js serve i file statici compilati del frontend React (`client/dist`) sulla stessa porta HTTP/WebSocket (`3000`).
-* **Hardware di Stampa:** Stampanti termiche **Custom** (serie Kube/Q3X/TL80) collegate in LAN via TCP/IP sulla porta `9100`, pilotate tramite buffer binari grezzi **ESC/POS** (`net.Socket`).
+* **Hardware di Stampa:** Stampanti termiche **Sewoo SLK-TS100** e **Sewoo LK-T32EB** collegate in LAN via TCP/IP; il backend usa driver ESC/POS selezionati per marca e modello e un trasporto TCP separato.
 
 ---
 
@@ -20,7 +20,7 @@ Questo file fornisce il contesto architetturale, funzionale e tecnico del proget
 ---
 
 ## 3. Regole di Business Critiche (Non Violare)
-1. **Modalità e dati ordine:** Ogni ordine usa una modalità attiva nell’edizione e assegnata all’operatore. Tavolo, cliente, coperti e cercapersone sono validati in base alla modalità; `covers` ammette zero e il cercapersone accetta solo 1-12 cifre.
+1. **Modalità e dati ordine:** Ogni ordine usa una modalità attiva nell’edizione e assegnata all’operatore. Tavolo, cliente, coperti e cercapersone sono validati in base alla modalità; `covers` ammette zero e il cercapersone accetta solo 1-12 cifre. Se una modalità richiede i coperti e il valore è zero, il POS chiede conferma esplicita: annullando si mantiene modificabile il carrello; confermando si procede con l'ordine.
 2. **Gestione Sconti e Omaggi:**
    * `NONE`: Nessuno sconto.
    * `FREE_DRINKS`: Sconto 100% **solo** sugli articoli con `categories.is_beverage = TRUE`.
@@ -29,7 +29,7 @@ Questo file fornisce il contesto architetturale, funzionale e tecnico del proget
    * *Regola magazzino:* Gli omaggi e gli sconti **scalano comunque le giacenze** (`products.stock_qty`).
    * *Sicurezza:* Il calcolo esatto di `gross_total`, `discount_amount` e `net_total` viene sempre ricalcolato e validato lato backend dentro la transazione SQL.
 3. **Concorrenza Giacenze:** La conferma ordine in `server/src/services/orderService.ts` usa transazioni ACID (`BEGIN ... COMMIT`) con row-level locking (`SELECT ... FOR UPDATE OF p`) per impedire giacenze negative in caso di ordini simultanei.
-4. **Specifiche Stampanti Custom:** I ticket ESC/POS devono includere codepage `CP858` (`ESC t 19`), cicalino opzionale (`ESC B`) e 4 righe vuote prima del taglio parziale (`\n\n\n\n GS V 66 0`).
+4. **Stampa multi-modello:** la logica ordine crea documenti ticket strutturati e non contiene comandi ESC/POS. `printerService.ts` seleziona il driver da marca/modello e converte il documento in byte; il trasporto TCP resta separato. I profili controllano separatamente dimensioni header, riepilogo ordine, articoli e footer; header/footer sono inclusi se configurati. I comandi comuni ESC/POS sono personalizzabili nei driver per modello e vanno verificati con stampa reale (codepage, buzzer, taglio e larghezza carta non sono assunti universali).
 5. **UX Mobile Tablet (iPad/Android):** Gli `<input>` devono mantenere `font-size >= 16px` (`text-base` Tailwind) per evitare lo zoom automatico di Safari su iPadOS.
 
 ---
@@ -37,13 +37,14 @@ Questo file fornisce il contesto architetturale, funzionale e tecnico del proget
 ## 4. Mappa dei File Attuali
 * `server/src/db/init.sql`: Schema SQL multi-sagra: `events` identifica sagre/edizioni; stampanti, profili, reparti, categorie, prodotti e modalità d’ordine sono per `event_id`. Le tabelle `user_category_settings`/`user_category_permissions` e `user_order_modes` applicano categorie e modalità per utente/edizione; gli ordini salvano modalità, snapshot del nome e cercapersone numerico.
 * `server/src/db/index.ts`: Pool di connessione PostgreSQL (`pg`) con caricamento esplicito di `server/.env` (porta container `5435` / `5432`).
-* `server/src/services/customPrinter.ts`: Driver TCP ESC/POS per stampanti Custom (codepage `CP858`, buzzer, taglio parziale).
-* `server/src/services/orderService.ts`: Transazione creazione ordine, calcolo sconti, split comande per reparto e invio stampe.
+* `server/src/services/printerService.ts`: interfaccia driver, base ESC/POS, driver registrati per Sewoo SLK-TS100, Sewoo LK-T32EB e generico ESC/POS, costruzione ticket e trasporto TCP.
+* `server/src/services/orderService.ts`: Transazione creazione ordine, calcolo sconti, split comande per reparto e creazione dei documenti ticket indipendenti dal driver.
 * `server/src/server.ts`: Server Express 5 + Socket.io (`GET /api/users`, `POST /api/auth/login`, menu dell’edizione con modalità autorizzate, CRUD admin modalità/assegnazioni, ordini e ristampa autenticati) + erogazione statica `client/dist` (`/{*splat}`).
 * `client/src/store/useOrderStore.ts`: Stato globale sessione utente, modalità display PC/tablet persistita sul dispositivo, ordine in corso persistente su `localStorage` e calcolo totali/sconti client-side.
 * `client/src/components/LoginView.tsx`: Selezione profilo, scelta layout PC/tablet e tastierino PIN a 4 cifre con invio automatico.
 * `client/src/components/TableHeader.tsx`: Selettore modalità per ordine e campi condizionali per tavolo, cliente, coperti e cercapersone numerico.
-* `client/src/components/CartSidebar.tsx`: Riepilogo ordine, variazioni per riga/porzione, sconti richiudibili su tablet, metodo pagamento e invio.
+* `client/src/components/CartSidebar.tsx`: Riepilogo ordine, variazioni per riga/porzione, sconti richiudibili su tablet, metodo pagamento, popup di conferma coperti zero e invio.
+* `client/src/components/MessageDialog.tsx`: Popup standard per messaggi informativi ed errori con azione OK, più conferma informativa con azioni Annulla/Prosegui.
 * `client/src/components/PosView.tsx`: Vista POS PC o tablet/smartphone con categorie, griglia prodotti touch e carrello laterale oppure drawer inferiore.
 * `client/src/components/HistoryView.tsx`: Vista storico senza aggiornamento live, filtrata per operatore, con tavolo e cliente in evidenza, riepilogo cumulativo della sagra attiva e ristampa per reparto.
 * `client/src/components/AdminProductsView.tsx`: Gestione admin per edizione di categorie, reparti e articoli: creazione/modifica, ricerca, visibilità, giacenze e variazioni selezionabili nel carrello.

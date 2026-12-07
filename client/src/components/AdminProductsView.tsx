@@ -113,7 +113,7 @@ export function AdminProductsView({ token, eventId, eventName, onAuthExpired }: 
     setDepartmentError(''); setDepartmentNotice('');
   };
 
-  const resetDepartment = () => { setEditingDepartmentId(null); setDepartmentForm(emptyDepartment); };
+  const resetDepartment = () => { setEditingDepartmentId(null); setDepartmentForm(emptyDepartment); setDepartmentError(''); };
 
   const saveCategory = async (event: React.FormEvent) => {
     event.preventDefault(); setCategorySaving(true); setCategoryError(''); setCategoryNotice('');
@@ -142,11 +142,12 @@ export function AdminProductsView({ token, eventId, eventName, onAuthExpired }: 
     finally { setCategoryDeleting(false); }
   };
 
-  const saveDepartment = async (event: React.FormEvent) => {
+  const saveDepartment = async (event: React.FormEvent, isEdit = editingDepartmentId !== null) => {
     event.preventDefault(); setDepartmentSaving(true); setDepartmentError(''); setDepartmentNotice('');
+    const targetId = isEdit ? editingDepartmentId : null;
     try {
-      const response = await fetch(`${editingDepartmentId ? `/api/admin/departments/${editingDepartmentId}` : '/api/admin/departments'}${eventQuery}`, {
-        method: editingDepartmentId ? 'PUT' : 'POST',
+      const response = await fetch(`${isEdit ? `/api/admin/departments/${targetId}` : '/api/admin/departments'}${eventQuery}`, {
+        method: isEdit ? 'PUT' : 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...departmentForm, name: departmentForm.name.trim(), printer_id: Number(departmentForm.printer_id) }),
       });
@@ -155,10 +156,24 @@ export function AdminProductsView({ token, eventId, eventName, onAuthExpired }: 
         if (response.status === 403) onAuthExpired();
         throw new Error(data.error || 'Salvataggio reparto non riuscito.');
       }
-      resetDepartment(); await load(); setDepartmentNotice(editingDepartmentId ? 'Reparto aggiornato.' : 'Reparto creato.');
+      resetDepartment(); await load(); setDepartmentNotice(isEdit ? 'Reparto aggiornato.' : 'Reparto creato.');
     } catch (err) { setDepartmentError(err instanceof Error ? err.message : 'Errore di connessione.'); }
     finally { setDepartmentSaving(false); }
   };
+
+  const departmentFields = () => <div className="space-y-4">
+    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+      <label className="text-sm font-semibold text-slate-700">Nome reparto
+        <input required maxLength={50} value={departmentForm.name} onChange={(e) => setDepartmentForm({ ...departmentForm, name: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-base" />
+      </label>
+      <label className="text-sm font-semibold text-slate-700">Stampante associata
+        <select required value={departmentForm.printer_id} onChange={(e) => setDepartmentForm({ ...departmentForm, printer_id: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5 text-base">
+          <option value="">Seleziona stampante</option>{printers.map((printer) => <option key={printer.id} value={printer.id}>{printer.name}{printer.is_active ? '' : ' (inattiva)'}</option>)}
+        </select>
+      </label>
+    </div>
+    <label className="flex items-center gap-2 rounded-lg bg-slate-50 p-3 text-sm font-medium text-slate-700"><input type="checkbox" checked={departmentForm.print_covers} onChange={(e) => setDepartmentForm({ ...departmentForm, print_covers: e.target.checked })} className="h-5 w-5"/> Stampa coperti</label>
+  </div>;
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -298,27 +313,12 @@ export function AdminProductsView({ token, eventId, eventName, onAuthExpired }: 
       </nav>
 
       {section === 'REPARTI' && <section className="space-y-4">
-        <form onSubmit={saveDepartment} className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 md:p-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="font-bold text-lg">{editingDepartmentId ? 'Modifica reparto' : 'Nuovo reparto'}</h3>
-            {editingDepartmentId && <button type="button" onClick={resetDepartment} className="text-slate-500 flex items-center gap-1"><X size={18}/> Annulla</button>}
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <label className="text-sm font-semibold text-slate-700">Nome reparto
-              <input required maxLength={50} value={departmentForm.name} onChange={(e) => setDepartmentForm({ ...departmentForm, name: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-base" />
-            </label>
-            <label className="text-sm font-semibold text-slate-700">Stampante associata
-              <select required value={departmentForm.printer_id} onChange={(e) => setDepartmentForm({ ...departmentForm, printer_id: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5 text-base">
-                <option value="">Seleziona stampante</option>{printers.map((printer) => <option key={printer.id} value={printer.id}>{printer.name}{printer.is_active ? '' : ' (inattiva)'}</option>)}
-              </select>
-            </label>
-            <div className="flex flex-col justify-end gap-2 rounded-lg bg-slate-50 p-3 text-sm font-medium text-slate-700">
-              <label className="flex items-center gap-2"><input type="checkbox" checked={departmentForm.print_covers} onChange={(e) => setDepartmentForm({ ...departmentForm, print_covers: e.target.checked })} className="h-5 w-5"/> Stampa coperti</label>
-            </div>
-          </div>
+        <form onSubmit={(event) => void saveDepartment(event, false)} className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 md:p-6 space-y-4">
+          <h3 className="font-bold text-lg">Nuovo reparto</h3>
+          {departmentFields()}
           {departmentError && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">{departmentError}</p>}
           {departmentNotice && <p role="status" className="rounded-lg bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">{departmentNotice}</p>}
-          <button disabled={departmentSaving} className="rounded-xl bg-blue-700 px-5 py-3 font-bold text-white disabled:opacity-50">{departmentSaving ? 'Salvataggio…' : editingDepartmentId ? 'Salva reparto' : 'Crea reparto'}</button>
+          <button disabled={departmentSaving} className="rounded-xl bg-blue-700 px-5 py-3 font-bold text-white disabled:opacity-50">{departmentSaving ? 'Salvataggio…' : 'Crea reparto'}</button>
         </form>
         <section className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
           <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3"><h3 className="font-bold text-lg">Reparti configurati ({departments.length})</h3><button type="button" onClick={exportDepartments} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold">Esporta reparti CSV</button></div>
@@ -379,6 +379,9 @@ export function AdminProductsView({ token, eventId, eventName, onAuthExpired }: 
       </section>}
       {editingCategoryId !== null && <AdminEditDialog title={`Modifica categoria · ${categories.find((category) => category.id === editingCategoryId)?.name ?? categoryForm.name}`} saving={categorySaving} onClose={() => { setEditingCategoryId(null); setCategoryForm(emptyCategory); }} onSubmit={saveCategory} maxWidthClass="max-w-xl">
         {categoryFields()}{categoryError && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">{categoryError}</p>}
+      </AdminEditDialog>}
+      {editingDepartmentId !== null && <AdminEditDialog title={`Modifica reparto · ${departments.find((department) => department.id === editingDepartmentId)?.name ?? departmentForm.name}`} saving={departmentSaving} onClose={resetDepartment} onSubmit={(event) => void saveDepartment(event, true)} maxWidthClass="max-w-xl">
+        {departmentFields()}{departmentError && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">{departmentError}</p>}
       </AdminEditDialog>}
       {deleteCategoryTarget && <div role="dialog" aria-modal="true" aria-labelledby="delete-category-title" onClick={(event) => { if (event.target === event.currentTarget && !categoryDeleting) setDeleteCategoryTarget(null); }} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
         <section className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl"><h3 id="delete-category-title" className="text-xl font-extrabold">Eliminare “{deleteCategoryTarget.name}”?</h3><p className="mt-3 text-sm text-slate-600">Le categorie con articoli associati non possono essere eliminate. Sposta o elimina prima gli articoli.</p>{categoryError && <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{categoryError}</p>}<div className="mt-5 flex justify-end gap-2"><button type="button" disabled={categoryDeleting} onClick={() => setDeleteCategoryTarget(null)} className="rounded-lg border px-4 py-2.5 font-semibold">Annulla</button><button type="button" disabled={categoryDeleting} onClick={() => void deleteCategory()} className="rounded-lg bg-red-700 px-4 py-2.5 font-bold text-white disabled:opacity-50">{categoryDeleting ? 'Eliminazione…' : 'Elimina categoria'}</button></div></section>

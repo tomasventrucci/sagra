@@ -2,7 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.createOrderTransaction = createOrderTransaction;
 const db_1 = require("../db");
-const customPrinter_1 = require("./customPrinter");
+const printerService_1 = require("./printerService");
 async function createOrderTransaction(input, io) {
     const client = await db_1.pool.connect();
     try {
@@ -45,12 +45,14 @@ async function createOrderTransaction(input, io) {
         const updatedStocks = [];
         for (const item of input.items) {
             const prodRes = await client.query(`SELECT p.id, p.name, p.price, p.track_stock, p.stock_qty, p.variation_required, p.department_id, p.category_id,
-                c.is_beverage, d.name AS dept_name, pr.printer_ip, pr.printer_port,
-                pr.codepage_byte, pr.enable_buzzer, d.print_covers
+                c.is_beverage, d.name AS dept_name, pr.manufacturer, pr.model,
+                pr.printer_ip, pr.printer_port, pr.codepage_byte, pr.enable_buzzer, d.print_covers,
+                pp.header_text, pp.footer_text, pp.header_size, pp.order_info_size, pp.items_size, pp.footer_size
          FROM products p
          JOIN categories c ON p.category_id = c.id
          JOIN departments d ON p.department_id = d.id
          JOIN printers pr ON pr.id = d.printer_id
+         JOIN print_profiles pp ON pp.id=pr.profile_id AND pp.event_id=pr.event_id
          WHERE p.id = $1 AND p.event_id = $2 FOR UPDATE OF p`, [item.productId, eventId]);
             if (prodRes.rowCount === 0)
                 throw new Error(`Prodotto ID ${item.productId} non trovato.`);
@@ -132,33 +134,41 @@ async function createOrderTransaction(input, io) {
         const jobsToPrint = [];
         for (const [deptId, deptItems] of itemsByDept.entries()) {
             const deptInfo = deptItems[0];
-            let ticket = `${customPrinter_1.CUSTOM_CMD.ALIGN_CENTER}${customPrinter_1.CUSTOM_CMD.BOLD_ON}=== ${deptInfo.dept_name.toUpperCase()} ===${customPrinter_1.CUSTOM_CMD.BOLD_OFF}\n`;
-            ticket += `${customPrinter_1.CUSTOM_CMD.ALIGN_LEFT}${customPrinter_1.CUSTOM_CMD.DOUBLE_SIZE}`;
-            ticket += `SERVIZIO: ${orderMode.name.toUpperCase()}\n`;
+            const document = { lines: [
+                    { text: `=== ${deptInfo.dept_name.toUpperCase()} ===`, align: 'center', bold: true, section: 'header' },
+                    { text: `SERVIZIO: ${orderMode.name.toUpperCase()}`, size: 'double', section: 'orderInfo' },
+                ] };
             if (tableNumber)
-                ticket += `TAVOLO: ${tableNumber}\n`;
+                document.lines.push({ text: `TAVOLO: ${tableNumber}`, size: 'double', section: 'orderInfo' });
             if (customerName)
-                ticket += `CLIENTE: ${customerName.toUpperCase()}\n`;
+                document.lines.push({ text: `CLIENTE: ${customerName.toUpperCase()}`, size: 'double', section: 'orderInfo' });
             if (orderMode.requires_pager && pickupCode)
-                ticket += `CERCAPERSONE: ${pickupCode}\n`;
+                document.lines.push({ text: `CERCAPERSONE: ${pickupCode}`, size: 'double', section: 'orderInfo' });
             if (deptInfo.print_covers && orderMode.requires_covers)
-                ticket += `COPERTI: ${covers}\n`;
-            ticket += `${customPrinter_1.CUSTOM_CMD.NORMAL_SIZE}------------------------------------------------\n`;
-            ticket += `Ordine #${dailyNumber} | Op: ${operatorName} | ${timeStr}\n`;
-            ticket += `------------------------------------------------\n`;
+                document.lines.push({ text: `COPERTI: ${covers}`, size: 'double', section: 'orderInfo' });
+            document.lines.push({ text: '------------------------------------------------' }, { text: `Ordine #${dailyNumber} | Op: ${operatorName} | ${timeStr}` }, { text: '------------------------------------------------' });
             for (const it of deptItems) {
-                ticket += `${customPrinter_1.CUSTOM_CMD.DOUBLE_HEIGHT}${customPrinter_1.CUSTOM_CMD.BOLD_ON}${it.quantity}x ${it.name}${customPrinter_1.CUSTOM_CMD.BOLD_OFF}${customPrinter_1.CUSTOM_CMD.NORMAL_SIZE}\n`;
-                if (it.variationName) {
-                    ticket += `   >> VARIAZIONE: ${it.variationName}\n`;
-                }
+                document.lines.push({ text: `${it.quantity}x ${it.name}`, bold: true, size: 'doubleHeight', section: 'items' });
+                if (it.variationName)
+                    document.lines.push({ text: `   >> VARIAZIONE: ${it.variationName}`, section: 'items' });
             }
-            const rawBuffer = (0, customPrinter_1.buildCustomTicketBuffer)(ticket, deptInfo.codepage_byte, deptInfo.enable_buzzer);
-            const jobRes = await client.query(`INSERT INTO print_jobs (order_id, department_id, job_type, raw_payload, preview_text)
-         VALUES ($1, $2, 'ORDER_TICKET', $3, $4) RETURNING id`, [orderId, deptId, rawBuffer, ticket]);
+            const previewText = document.lines.map((line) => line.text).join('\n');
+            const printerConfig = {
+                manufacturer: deptInfo.manufacturer, model: deptInfo.model,
+                printer_ip: deptInfo.printer_ip, printer_port: deptInfo.printer_port,
+                codepage_byte: deptInfo.codepage_byte, enable_buzzer: deptInfo.enable_buzzer,
+                profile: {
+                    header_text: deptInfo.header_text, footer_text: deptInfo.footer_text,
+                    header_size: deptInfo.header_size, order_info_size: deptInfo.order_info_size,
+                    items_size: deptInfo.items_size, footer_size: deptInfo.footer_size,
+                },
+            };
+            const rawBuffer = (0, printerService_1.buildPrinterBuffer)(printerConfig, document);
+            const jobRes = await client.query(`INSERT INTO print_jobs (order_id, department_id, job_type, raw_payload, preview_text, document_json)
+         VALUES ($1, $2, 'ORDER_TICKET', $3, $4, $5) RETURNING id`, [orderId, deptId, rawBuffer, previewText, JSON.stringify(document)]);
             jobsToPrint.push({
                 jobId: jobRes.rows[0].id,
-                ip: deptInfo.printer_ip,
-                port: deptInfo.printer_port,
+                config: printerConfig,
                 buffer: rawBuffer,
             });
         }
@@ -167,9 +177,9 @@ async function createOrderTransaction(input, io) {
         if (updatedStocks.length > 0)
             io.emit('stock:updated', updatedStocks);
         io.emit('order:created', { orderId, dailyNumber, tableNumber });
-        // 10. Invio asincrono alle stampanti Custom LAN
+        // 10. Invio asincrono tramite il driver associato a marca e modello
         for (const job of jobsToPrint) {
-            (0, customPrinter_1.sendToCustomPrinter)(job.ip, job.port, job.buffer)
+            (0, printerService_1.sendPrinterBuffer)(job.config, job.buffer)
                 .then(() => db_1.pool.query("UPDATE print_jobs SET status = 'PRINTED', printed_at = NOW() WHERE id = $1", [job.jobId]))
                 .catch((err) => {
                 db_1.pool.query("UPDATE print_jobs SET status = 'FAILED', error_message = $1 WHERE id = $2", [err.message, job.jobId]);

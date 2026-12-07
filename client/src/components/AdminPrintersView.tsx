@@ -2,15 +2,23 @@ import { useEffect, useMemo, useState } from 'react';
 import { Edit3, Plus, Printer, Trash2 } from 'lucide-react';
 import { AdminEditDialog } from './AdminEditDialog';
 
-interface PrinterRecord { id: number; name: string; printer_ip: string; printer_port: number; codepage_byte: number; enable_buzzer: boolean; is_active: boolean; profile_id: number; profile_name: string; }
-interface PrintProfile { id: number; name: string; header_text: string; footer_text: string; printer_count: number; }
+interface PrinterRecord { id: number; name: string; manufacturer: string; model: string; printer_ip: string; printer_port: number; codepage_byte: number; enable_buzzer: boolean; is_active: boolean; profile_id: number; profile_name: string; }
+type TicketSize = 'normal' | 'doubleHeight' | 'double';
+interface PrintProfile { id: number; name: string; header_text: string; footer_text: string; header_size: TicketSize; order_info_size: TicketSize; items_size: TicketSize; footer_size: TicketSize; printer_count: number; }
 type PrinterForm = Omit<PrinterRecord, 'id' | 'profile_name'> & { id?: number };
-type ProfileForm = Pick<PrintProfile, 'name' | 'header_text' | 'footer_text'> & { id?: number };
-const emptyPrinter: PrinterForm = { name: '', printer_ip: '', printer_port: 9100, codepage_byte: 19, enable_buzzer: true, is_active: true, profile_id: 0 };
-const emptyProfile: ProfileForm = { name: '', header_text: '', footer_text: '' };
+type ProfileForm = Pick<PrintProfile, 'name' | 'header_text' | 'footer_text' | 'header_size' | 'order_info_size' | 'items_size' | 'footer_size'> & { id?: number };
+const emptyPrinter: PrinterForm = { name: '', manufacturer: 'SEWOO', model: 'SLK-TS100', printer_ip: '', printer_port: 9100, codepage_byte: 19, enable_buzzer: true, is_active: true, profile_id: 0 };
+const printerModels = [{ manufacturer: 'SEWOO', model: 'SLK-TS100', label: 'Sewoo SLK-TS100' }, { manufacturer: 'SEWOO', model: 'LK-T32EB', label: 'Sewoo LK-T32EB' }, { manufacturer: 'GENERIC', model: 'ESC_POS', label: 'Generica ESC/POS' }];
+const emptyProfile: ProfileForm = { name: '', header_text: '', footer_text: '', header_size: 'normal', order_info_size: 'double', items_size: 'doubleHeight', footer_size: 'normal' };
+const ticketSizes: Array<{ value: TicketSize; label: string }> = [
+  { value: 'normal', label: 'Normale' },
+  { value: 'doubleHeight', label: 'Alta (doppia altezza)' },
+  { value: 'double', label: 'Grande (doppia altezza e larghezza)' },
+];
+const ticketSizeLabel = (value: TicketSize) => ticketSizes.find((size) => size.value === value)?.label ?? value;
 const exportPrinters = (printers: PrinterRecord[]) => {
   const quote = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const rows: unknown[][] = [['id_stampante', 'nome', 'ip', 'porta', 'codepage_byte', 'cicalino', 'profilo', 'attiva'], ...printers.map((p) => [p.id, p.name, p.printer_ip, p.printer_port, p.codepage_byte, p.enable_buzzer, p.profile_name, p.is_active])];
+  const rows: unknown[][] = [['id_stampante', 'nome', 'marca', 'modello', 'ip', 'porta', 'codepage_byte', 'cicalino', 'profilo', 'attiva'], ...printers.map((p) => [p.id, p.name, p.manufacturer, p.model, p.printer_ip, p.printer_port, p.codepage_byte, p.enable_buzzer, p.profile_name, p.is_active])];
   const blob = new Blob(['\ufeff' + rows.map((r) => r.map(quote).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'stampanti.csv'; a.click(); URL.revokeObjectURL(url);
 };
@@ -66,7 +74,7 @@ export function AdminPrintersView({ token, eventId, eventName, onAuthExpired }: 
   };
   const openEditPrinter = (printer: PrinterRecord) => {
     setEditingPrinter(printer);
-    setEditPrinterForm({ id: printer.id, name: printer.name, printer_ip: printer.printer_ip, printer_port: printer.printer_port, codepage_byte: printer.codepage_byte, enable_buzzer: printer.enable_buzzer, is_active: printer.is_active, profile_id: printer.profile_id });
+    setEditPrinterForm({ id: printer.id, name: printer.name, manufacturer: printer.manufacturer, model: printer.model, printer_ip: printer.printer_ip, printer_port: printer.printer_port, codepage_byte: printer.codepage_byte, enable_buzzer: printer.enable_buzzer, is_active: printer.is_active, profile_id: printer.profile_id });
     setError('');
   };
   const saveProfile = async (event: React.FormEvent, form: ProfileForm, isEdit: boolean) => {
@@ -84,7 +92,7 @@ export function AdminPrintersView({ token, eventId, eventName, onAuthExpired }: 
   };
   const openEditProfile = (profile: PrintProfile) => {
     setEditingProfile(profile);
-    setEditProfileForm({ id: profile.id, name: profile.name, header_text: profile.header_text, footer_text: profile.footer_text });
+    setEditProfileForm({ id: profile.id, name: profile.name, header_text: profile.header_text, footer_text: profile.footer_text, header_size: profile.header_size, order_info_size: profile.order_info_size, items_size: profile.items_size, footer_size: profile.footer_size });
     setError('');
   };
   const removePrinter = async () => {
@@ -125,6 +133,7 @@ export function AdminPrintersView({ token, eventId, eventName, onAuthExpired }: 
   const printerFields = (form: PrinterForm, setForm: (next: PrinterForm) => void, editing = false) => <>
     <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
       <label className="text-sm font-semibold">Nome<input required maxLength={50} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="mt-1 w-full rounded-lg border p-2.5" /></label>
+      <label className="text-sm font-semibold">Marca e modello<select required value={`${form.manufacturer}/${form.model}`} onChange={(e) => { const selected = printerModels.find((item) => `${item.manufacturer}/${item.model}` === e.target.value); if (selected) setForm({ ...form, manufacturer: selected.manufacturer, model: selected.model }); }} className="mt-1 w-full rounded-lg border bg-white p-2.5">{printerModels.map((item) => <option key={`${item.manufacturer}/${item.model}`} value={`${item.manufacturer}/${item.model}`}>{item.label}</option>)}</select></label>
       <label className="text-sm font-semibold">Indirizzo IP<input required placeholder="192.168.1.201" value={form.printer_ip} onChange={(e) => setForm({ ...form, printer_ip: e.target.value })} className="mt-1 w-full rounded-lg border p-2.5" /></label>
       <label className="text-sm font-semibold">Profilo di stampa<select required value={form.profile_id || ''} onChange={(e) => setForm({ ...form, profile_id: Number(e.target.value) })} className="mt-1 w-full rounded-lg border bg-white p-2.5"><option value="" disabled>Seleziona un profilo</option>{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></label>
       <label className="text-sm font-semibold">Porta<input required type="number" min="1" max="65535" value={form.printer_port} onChange={(e) => setForm({ ...form, printer_port: Number(e.target.value) })} className="mt-1 w-full rounded-lg border p-2.5" /></label>
@@ -134,6 +143,13 @@ export function AdminPrintersView({ token, eventId, eventName, onAuthExpired }: 
   </>;
   const profileFields = (form: ProfileForm, setForm: (next: ProfileForm) => void) => <>
     <label className="block text-sm font-semibold">Nome profilo<input required maxLength={50} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="es. Interno, Esterno, Cucina" className="mt-1 w-full rounded-lg border p-2.5 font-normal" /></label>
+    <p className="text-sm font-bold text-slate-800">Dimensioni del ticket</p>
+    <div className="grid gap-3 md:grid-cols-2">
+      <label className="text-sm font-semibold">Dimensione header<select value={form.header_size} onChange={(e) => setForm({ ...form, header_size: e.target.value as TicketSize })} className="mt-1 w-full rounded-lg border bg-white p-2.5">{ticketSizes.map((size) => <option key={size.value} value={size.value}>{size.label}</option>)}</select></label>
+      <label className="text-sm font-semibold">Dimensione riepilogo ordine<select value={form.order_info_size} onChange={(e) => setForm({ ...form, order_info_size: e.target.value as TicketSize })} className="mt-1 w-full rounded-lg border bg-white p-2.5">{ticketSizes.map((size) => <option key={size.value} value={size.value}>{size.label}</option>)}</select></label>
+      <label className="text-sm font-semibold">Dimensione lista articoli<select value={form.items_size} onChange={(e) => setForm({ ...form, items_size: e.target.value as TicketSize })} className="mt-1 w-full rounded-lg border bg-white p-2.5">{ticketSizes.map((size) => <option key={size.value} value={size.value}>{size.label}</option>)}</select></label>
+      <label className="text-sm font-semibold">Dimensione footer<select value={form.footer_size} onChange={(e) => setForm({ ...form, footer_size: e.target.value as TicketSize })} className="mt-1 w-full rounded-lg border bg-white p-2.5">{ticketSizes.map((size) => <option key={size.value} value={size.value}>{size.label}</option>)}</select></label>
+    </div>
     <label className="block text-sm font-semibold">Header / intestazione<textarea maxLength={1000} rows={3} value={form.header_text} onChange={(e) => setForm({ ...form, header_text: e.target.value })} placeholder="Testo iniziale facoltativo" className="mt-1 w-full rounded-lg border p-3 font-normal" /></label>
     <label className="block text-sm font-semibold">Footer / piè di pagina<textarea maxLength={1000} rows={3} value={form.footer_text} onChange={(e) => setForm({ ...form, footer_text: e.target.value })} placeholder="Testo finale facoltativo" className="mt-1 w-full rounded-lg border p-3 font-normal" /></label>
   </>;
@@ -151,14 +167,14 @@ export function AdminPrintersView({ token, eventId, eventName, onAuthExpired }: 
           {profiles.length === 0 && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Crea prima un profilo nella scheda “Profili stampa”.</p>}
           <button disabled={saving || profiles.length === 0} className="rounded-xl bg-blue-700 px-5 py-3 font-bold text-white disabled:opacity-50">{saving ? 'Salvataggio…' : 'Crea stampante'}</button>
         </form>
-        <section className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white"><div className="flex items-center justify-between p-4"><h3 className="font-bold">Stampanti configurate ({printers.length})</h3><button type="button" onClick={() => exportPrinters(printers)} className="rounded-lg border px-3 py-2 text-sm font-semibold">Esporta CSV</button></div>{printers.length ? printers.map((p) => <article key={p.id} className="flex flex-wrap items-center justify-between gap-3 p-4"><div className="flex items-center gap-3"><Printer className="text-slate-400"/><div><p className="font-bold">{p.name}{!p.is_active && <span className="ml-2 text-xs text-amber-700">Inattiva</span>}</p><p className="text-sm text-slate-500">{p.printer_ip}:{p.printer_port} · {p.profile_name} · Code page {p.codepage_byte} · {p.enable_buzzer ? 'Cicalino attivo' : 'Senza cicalino'}</p></div></div><div className="flex gap-2"><button type="button" disabled={testingId !== null} onClick={() => void testPrinter(p)} className="flex items-center gap-2 rounded-lg border px-3 py-2 font-semibold disabled:opacity-50"><Printer size={16}/>{testingId === p.id ? 'Invio…' : 'Stampa prova'}</button><button type="button" onClick={() => openEditPrinter(p)} className="flex items-center gap-2 rounded-lg border px-3 py-2 font-semibold"><Edit3 size={16}/> Modifica</button><button type="button" aria-label={`Elimina ${p.name}`} onClick={() => { setError(''); setDeletePrinterTarget(p); }} className="flex items-center gap-2 rounded-lg border border-red-200 px-3 py-2 font-semibold text-red-700"><Trash2 size={16}/> Elimina</button></div></article>) : <p className="p-5 text-slate-500">Nessuna stampante configurata.</p>}</section>
+        <section className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white"><div className="flex items-center justify-between p-4"><h3 className="font-bold">Stampanti configurate ({printers.length})</h3><button type="button" onClick={() => exportPrinters(printers)} className="rounded-lg border px-3 py-2 text-sm font-semibold">Esporta CSV</button></div>{printers.length ? printers.map((p) => <article key={p.id} className="flex flex-wrap items-center justify-between gap-3 p-4"><div className="flex items-center gap-3"><Printer className="text-slate-400"/><div><p className="font-bold">{p.name}{!p.is_active && <span className="ml-2 text-xs text-amber-700">Inattiva</span>}</p><p className="text-sm text-slate-500">{p.manufacturer} {p.model} · {p.printer_ip}:{p.printer_port} · {p.profile_name} · Code page {p.codepage_byte} · {p.enable_buzzer ? 'Cicalino attivo' : 'Senza cicalino'}</p></div></div><div className="flex gap-2"><button type="button" disabled={testingId !== null} onClick={() => void testPrinter(p)} className="flex items-center gap-2 rounded-lg border px-3 py-2 font-semibold disabled:opacity-50"><Printer size={16}/>{testingId === p.id ? 'Invio…' : 'Stampa prova'}</button><button type="button" onClick={() => openEditPrinter(p)} className="flex items-center gap-2 rounded-lg border px-3 py-2 font-semibold"><Edit3 size={16}/> Modifica</button><button type="button" aria-label={`Elimina ${p.name}`} onClick={() => { setError(''); setDeletePrinterTarget(p); }} className="flex items-center gap-2 rounded-lg border border-red-200 px-3 py-2 font-semibold text-red-700"><Trash2 size={16}/> Elimina</button></div></article>) : <p className="p-5 text-slate-500">Nessuna stampante configurata.</p>}</section>
       </div> : <div className="space-y-5">
         <form onSubmit={(e) => void saveProfile(e, profileForm, false)} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:p-6">
           <h3 className="text-lg font-bold">Nuovo profilo di stampa</h3>
           {profileFields(profileForm, setProfileForm)}
           <button disabled={saving} className="flex items-center gap-2 rounded-xl bg-blue-700 px-5 py-3 font-bold text-white disabled:opacity-50"><Plus size={18}/>{saving ? 'Salvataggio…' : 'Crea profilo'}</button>
         </form>
-        <section className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white"><h3 className="p-4 font-bold">Profili configurati ({profiles.length})</h3>{profiles.length ? profiles.map((profile) => <article key={profile.id} className="flex flex-wrap items-center justify-between gap-3 p-4"><div><p className="font-bold">{profile.name}</p><p className="text-sm text-slate-500">{profile.printer_count} stampanti associate · Header {profile.header_text ? 'configurato' : 'vuoto'} · Footer {profile.footer_text ? 'configurato' : 'vuoto'}</p></div><div className="flex gap-2"><button type="button" onClick={() => openEditProfile(profile)} className="flex items-center gap-2 rounded-lg border px-3 py-2 font-semibold"><Edit3 size={16}/> Modifica</button><button type="button" disabled={profile.printer_count > 0} title={profile.printer_count > 0 ? 'Riassegna prima le stampanti associate.' : undefined} onClick={() => { setError(''); setDeleteProfileTarget(profile); }} className="flex items-center gap-2 rounded-lg border border-red-200 px-3 py-2 font-semibold text-red-700 disabled:cursor-not-allowed disabled:opacity-40"><Trash2 size={16}/> Elimina</button></div></article>) : <p className="p-5 text-slate-500">Nessun profilo configurato.</p>}</section>
+        <section className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white"><h3 className="p-4 font-bold">Profili configurati ({profiles.length})</h3>{profiles.length ? profiles.map((profile) => <article key={profile.id} className="flex flex-wrap items-center justify-between gap-3 p-4"><div><p className="font-bold">{profile.name}</p><p className="text-sm text-slate-500">{profile.printer_count} stampanti associate · Header {profile.header_text ? ticketSizeLabel(profile.header_size) : 'non attivo'} · Riepilogo {ticketSizeLabel(profile.order_info_size)} · Articoli {ticketSizeLabel(profile.items_size)} · Footer {profile.footer_text ? ticketSizeLabel(profile.footer_size) : 'non attivo'}</p></div><div className="flex gap-2"><button type="button" onClick={() => openEditProfile(profile)} className="flex items-center gap-2 rounded-lg border px-3 py-2 font-semibold"><Edit3 size={16}/> Modifica</button><button type="button" disabled={profile.printer_count > 0} title={profile.printer_count > 0 ? 'Riassegna prima le stampanti associate.' : undefined} onClick={() => { setError(''); setDeleteProfileTarget(profile); }} className="flex items-center gap-2 rounded-lg border border-red-200 px-3 py-2 font-semibold text-red-700 disabled:cursor-not-allowed disabled:opacity-40"><Trash2 size={16}/> Elimina</button></div></article>) : <p className="p-5 text-slate-500">Nessun profilo configurato.</p>}</section>
       </div>}
     </>}
     {editingPrinter && <AdminEditDialog title={`Modifica stampante · ${editingPrinter.name}`} saving={saving} onClose={() => setEditingPrinter(null)} onSubmit={(e) => void savePrinter(e, editPrinterForm, true)}>

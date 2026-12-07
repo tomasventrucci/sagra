@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
-import { ShoppingCart, History, CheckCircle2, AlertCircle, LogOut, Monitor, TabletSmartphone } from 'lucide-react';
+import { ShoppingCart, History, LogOut, Monitor, TabletSmartphone } from 'lucide-react';
 import { HistoryView } from './components/HistoryView';
 import { useOrderStore, type Product } from './store/useOrderStore';
 import { PosView, type Category } from './components/PosView';
@@ -11,6 +11,7 @@ import { AdminPrintersView } from './components/AdminPrintersView';
 import { AdminStatsView } from './components/AdminStatsView';
 import { AdminEventsView } from './components/AdminEventsView';
 import { AdminOrderModesView } from './components/AdminOrderModesView';
+import { ErrorDialog, InfoDialog } from './components/MessageDialog';
 
 export default function App() {
   const [tab, setTab] = useState<'POS' | 'HISTORY' | 'ADMIN_EVENTS' | 'ADMIN_MENU' | 'ADMIN_PRINTERS' | 'ADMIN_USERS' | 'ADMIN_ORDER_MODES' | 'ADMIN_STATS'>('POS');
@@ -171,7 +172,6 @@ export default function App() {
 
   const showSuccess = (msg: string) => {
     setFeedback({ type: 'ok', msg });
-    setTimeout(() => setFeedback(null), 4000);
   };
 
   const showError = (msg: string) => {
@@ -234,16 +234,8 @@ export default function App() {
         </div>
       </header>
 
-      {feedback && (
-        <div
-          className={`px-4 py-3 font-semibold flex items-center gap-2 ${
-            feedback.type === 'ok' ? 'bg-emerald-600 text-white' : 'bg-red-600 text-white'
-          }`}
-        >
-          {feedback.type === 'ok' ? <CheckCircle2 size={20} /> : <AlertCircle size={20} />}
-          <span>{feedback.msg}</span>
-        </div>
-      )}
+      {feedback?.type === 'ok' && <InfoDialog title="Informazione" message={feedback.msg} onClose={() => setFeedback(null)}/>}
+      {feedback?.type === 'err' && <ErrorDialog title="Si è verificato un errore" message={feedback.msg} onClose={() => setFeedback(null)}/>}
 
       {tab === 'POS' ? (
         <PosView

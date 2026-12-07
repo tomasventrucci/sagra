@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Edit3, Tag, Trash2, UserRound, X } from 'lucide-react';
+import { Check, Edit3, Trash2, UserRound } from 'lucide-react';
 import { AdminEditDialog } from './AdminEditDialog';
 
 type Role = 'ADMIN' | 'OPERATOR' | 'KITCHEN';
@@ -16,16 +16,21 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
   const [editingId, setEditingId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [statusSaving, setStatusSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [categoryTarget, setCategoryTarget] = useState<UserRecord | null>(null);
+  const [editorTab, setEditorTab] = useState<'DATA' | 'CATEGORIES' | 'MODES' | 'ACCESS'>('DATA');
+  const [categoryLoading, setCategoryLoading] = useState(false);
   const [categoryAccess, setCategoryAccess] = useState<UserCategory[]>([]);
   const [categorySaving, setCategorySaving] = useState(false);
-  const [modeTarget, setModeTarget] = useState<UserRecord | null>(null);
+  const [modeLoading, setModeLoading] = useState(false);
   const [modeAccess, setModeAccess] = useState<UserOrderMode[]>([]);
   const [defaultModeId, setDefaultModeId] = useState<number | null>(null);
   const [modeSaving, setModeSaving] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const headers = useMemo(() => ({ Authorization: `Bearer ${token}` }), [token]);
+  const editingUser = users.find((user) => user.id === editingId) ?? null;
 
   const load = async () => {
     setLoading(true);
@@ -44,12 +49,7 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
 
   useEffect(() => { void load(); }, [headers]);
 
-  const reset = () => { setEditingId(null); setForm(emptyForm); };
-  const edit = (user: UserRecord) => {
-    setEditingId(user.id);
-    setForm({ name: user.name, pinCode: '', role: user.role, is_active: user.is_active });
-    setError(''); setNotice('');
-  };
+  const reset = () => { setEditingId(null); setForm(emptyForm); setEditorTab('DATA'); setDeleteConfirmOpen(false); };
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault(); setSaving(true); setError(''); setNotice('');
@@ -57,7 +57,7 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
       const response = await fetch(editingId ? `/api/admin/users/${editingId}` : '/api/admin/users', {
         method: editingId ? 'PUT' : 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...form, name: form.name.trim(), pinCode: form.pinCode || undefined }),
+        body: JSON.stringify({ ...form, name: form.name.trim(), pinCode: form.pinCode || undefined, is_active: editingUser?.is_active ?? form.is_active }),
       });
       const data = response.status === 204 ? null : await response.json();
       if (!response.ok) {
@@ -70,8 +70,7 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
   };
 
   const remove = async (user: UserRecord) => {
-    if (!window.confirm(`Vuoi cancellare definitivamente l’utente "${user.name}" e i relativi ordini di test?`)) return;
-    setError(''); setNotice('');
+    setDeleting(true); setError(''); setNotice('');
     try {
       const response = await fetch(`/api/admin/users/${user.id}`, { method: 'DELETE', headers });
       const data = response.status === 204 ? null : await response.json();
@@ -80,12 +79,13 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
         throw new Error(data?.error || 'Cancellazione non riuscita.');
       }
       if (editingId === user.id) reset();
-      await load(); setNotice('Utente cancellato.');
+      setDeleteConfirmOpen(false); await load(); setNotice('Utente cancellato.');
     } catch (err) { setError(err instanceof Error ? err.message : 'Errore di connessione.'); }
+    finally { setDeleting(false); }
   };
 
   const toggleActive = async (user: UserRecord) => {
-    setError(''); setNotice('');
+    setStatusSaving(true); setError(''); setNotice('');
     try {
       const response = await fetch(`/api/admin/users/${user.id}`, {
         method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' },
@@ -96,13 +96,15 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
         if (response.status === 403) onAuthExpired();
         throw new Error(data.error || 'Aggiornamento utente non riuscito.');
       }
+      if (editingId === user.id) setForm((current) => ({ ...current, is_active: !user.is_active }));
       await load(); setNotice(user.is_active ? 'Utente disattivato.' : 'Utente riattivato.');
     } catch (err) { setError(err instanceof Error ? err.message : 'Errore di connessione.'); }
+    finally { setStatusSaving(false); }
   };
 
   const openCategories = async (user: UserRecord) => {
     if (!eventId) { setError('Seleziona prima una sagra dalla sezione Sagre.'); return; }
-    setError(''); setNotice(''); setCategoryTarget(user); setCategoryAccess([]);
+    setError(''); setCategoryLoading(true); setCategoryAccess([]);
     try {
       const response = await fetch(`/api/admin/users/${user.id}/categories?eventId=${eventId}`, { headers });
       const data = await response.json();
@@ -110,29 +112,30 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
       if (!response.ok) throw new Error(data.error || 'Impossibile caricare le categorie.');
       setCategoryAccess(data.categories || []);
     } catch (err) { setError(err instanceof Error ? err.message : 'Errore di connessione.'); }
+    finally { setCategoryLoading(false); }
   };
 
   const saveCategories = async () => {
-    if (!categoryTarget || !eventId) return;
+    if (!editingUser || !eventId) return;
     setCategorySaving(true); setError('');
     try {
       const enabledCategoryIds = categoryAccess.filter((category) => category.is_enabled).map((category) => category.id);
       const restricted = enabledCategoryIds.length !== categoryAccess.length;
-      const response = await fetch(`/api/admin/users/${categoryTarget.id}/categories?eventId=${eventId}`, {
+      const response = await fetch(`/api/admin/users/${editingUser.id}/categories?eventId=${eventId}`, {
         method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' },
         body: JSON.stringify({ restricted, enabledCategoryIds }),
       });
       const data = response.status === 204 ? null : await response.json();
       if (response.status === 403) onAuthExpired();
       if (!response.ok) throw new Error(data?.error || 'Salvataggio categorie non riuscito.');
-      setCategoryTarget(null); setNotice(`Categorie aggiornate per ${categoryTarget.name} · ${eventName}.`);
+      setNotice(`Categorie aggiornate per ${editingUser.name} · ${eventName}.`);
     } catch (err) { setError(err instanceof Error ? err.message : 'Errore di connessione.'); }
     finally { setCategorySaving(false); }
   };
 
   const openOrderModes = async (user: UserRecord) => {
     if (!eventId) { setError('Seleziona prima una sagra dalla sezione Sagre.'); return; }
-    setError(''); setNotice(''); setModeTarget(user); setModeAccess([]); setDefaultModeId(null);
+    setError(''); setModeLoading(true); setModeAccess([]); setDefaultModeId(null);
     try {
       const response = await fetch(`/api/admin/users/${user.id}/order-modes?eventId=${eventId}`, { headers });
       const data = await response.json();
@@ -142,24 +145,33 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
       setModeAccess(modes);
       setDefaultModeId(modes.find((mode) => mode.is_default)?.id ?? modes.find((mode) => mode.is_enabled)?.id ?? null);
     } catch (err) { setError(err instanceof Error ? err.message : 'Errore di connessione.'); }
+    finally { setModeLoading(false); }
   };
 
   const saveOrderModes = async () => {
-    if (!modeTarget || !eventId) return;
+    if (!editingUser || !eventId) return;
     const enabledModeIds = modeAccess.filter((mode) => mode.is_active && mode.is_enabled).map((mode) => mode.id);
     if (!enabledModeIds.length || defaultModeId === null || !enabledModeIds.includes(defaultModeId)) { setError('Abilita almeno una modalità e seleziona quella predefinita.'); return; }
     setModeSaving(true); setError('');
     try {
-      const response = await fetch(`/api/admin/users/${modeTarget.id}/order-modes?eventId=${eventId}`, {
+      const response = await fetch(`/api/admin/users/${editingUser.id}/order-modes?eventId=${eventId}`, {
         method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabledModeIds, defaultModeId }),
       });
       const data = response.status === 204 ? null : await response.json();
       if (response.status === 403) onAuthExpired();
       if (!response.ok) throw new Error(data?.error || 'Salvataggio modalità non riuscito.');
-      setModeTarget(null); setNotice(`Modalità aggiornate per ${modeTarget.name} · ${eventName}.`);
+      setNotice(`Modalità aggiornate per ${editingUser.name} · ${eventName}.`);
     } catch (err) { setError(err instanceof Error ? err.message : 'Errore di connessione.'); }
     finally { setModeSaving(false); }
+  };
+
+  const edit = (user: UserRecord) => {
+    setEditingId(user.id);
+    setForm({ name: user.name, pinCode: '', role: user.role, is_active: user.is_active });
+    setEditorTab('DATA'); setDeleteConfirmOpen(false); setError(''); setNotice('');
+    setCategoryAccess([]); setModeAccess([]); setDefaultModeId(null);
+    if (user.role !== 'ADMIN') { void openCategories(user); void openOrderModes(user); }
   };
 
   const userFields = (editing: boolean) => <>
@@ -167,7 +179,7 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
       <label className="text-sm font-semibold text-slate-700">Nome<input required maxLength={80} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-base" /></label>
       <label className="text-sm font-semibold text-slate-700">{editing ? 'Nuovo PIN (opzionale)' : 'PIN a 4 cifre'}<input required={!editing} inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={form.pinCode} onChange={(e) => setForm({ ...form, pinCode: e.target.value.replace(/\D/g, '').slice(0, 4) })} placeholder={editing ? 'Lascia vuoto per mantenerlo' : 'es. 1234'} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-base" /></label>
       <label className="text-sm font-semibold text-slate-700">Tipologia<select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5 text-base">{Object.entries(roleLabels).map(([role, label]) => <option key={role} value={role}>{label}</option>)}</select></label>
-      <label className="flex items-center gap-2 self-end rounded-lg bg-slate-50 p-3 text-sm font-semibold text-slate-700"><input type="checkbox" checked={form.is_active} onChange={(e) => setForm({ ...form, is_active: e.target.checked })} className="h-5 w-5"/> Accesso attivo</label>
+      {!editing && <label className="flex items-center gap-2 self-end rounded-lg bg-slate-50 p-3 text-sm font-semibold text-slate-700"><input type="checkbox" checked={form.is_active} onChange={(e) => setForm({ ...form, is_active: e.target.checked })} className="h-5 w-5"/> Accesso attivo</label>}
     </div>
   </>;
 
@@ -201,36 +213,43 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
                     <p className="text-sm text-slate-500">{roleLabels[user.role]} · {user.is_active ? 'Attivo' : 'Disattivato'}</p>
                   </div>
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  {user.role !== 'ADMIN' && <><button type="button" disabled={!eventId} onClick={() => void openCategories(user)} title={!eventId ? 'Seleziona una sagra dalla sezione Sagre.' : `Categorie disponibili in ${eventName}`} className="rounded-lg border border-blue-200 px-3 py-2 font-semibold text-blue-800 flex items-center gap-2 disabled:opacity-40"><Tag size={16}/> Categorie</button><button type="button" disabled={!eventId} onClick={() => void openOrderModes(user)} title={!eventId ? 'Seleziona una sagra dalla sezione Sagre.' : `Modalità d’ordine disponibili in ${eventName}`} className="rounded-lg border border-violet-200 px-3 py-2 font-semibold text-violet-800 flex items-center gap-2 disabled:opacity-40">Modalità</button></>}
-                  <button type="button" onClick={() => edit(user)} className="rounded-lg border border-slate-300 px-3 py-2 font-semibold flex items-center gap-2"><Edit3 size={16}/> Modifica</button>
-                  <button type="button" onClick={() => void toggleActive(user)} disabled={user.id === currentUserId} className={`rounded-lg px-3 py-2 font-semibold disabled:opacity-40 ${user.is_active ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-800'}`}>{user.is_active ? 'Disattiva' : 'Riattiva'}</button>
-                  <button type="button" onClick={() => void remove(user)} disabled={user.id === currentUserId} className="rounded-lg bg-red-50 px-3 py-2 font-semibold text-red-800 flex items-center gap-2 disabled:opacity-40"><Trash2 size={16}/> Cancella</button>
-                </div>
+                <button type="button" onClick={() => edit(user)} className="rounded-lg border border-slate-300 px-3 py-2 font-semibold flex items-center gap-2"><Edit3 size={16}/> Modifica</button>
               </article>
             ))}
           </div>
         )}
       </section>
-      {editingId && <AdminEditDialog title={`Modifica utente · ${form.name}`} saving={saving} onClose={reset} onSubmit={save}>
-        {userFields(true)}{error && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">{error}</p>}
-      </AdminEditDialog>}
-      {categoryTarget && <div role="dialog" aria-modal="true" aria-labelledby="user-categories-title" onClick={(event) => { if (event.target === event.currentTarget && !categorySaving) setCategoryTarget(null); }} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-        <section className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl">
-          <div className="flex items-start justify-between gap-3"><div><h3 id="user-categories-title" className="text-xl font-extrabold">Categorie per {categoryTarget.name}</h3><p className="mt-1 text-sm text-slate-500">Edizione: {eventName}</p></div><button type="button" disabled={categorySaving} onClick={() => setCategoryTarget(null)} aria-label="Chiudi" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={20}/></button></div>
-          <p className="my-4 text-sm text-slate-600">Seleziona le categorie che questo utente può vedere e inserire negli ordini. Se sono tutte selezionate, resterà abilitato anche alle nuove categorie aggiunte in seguito.</p>
-          <div className="max-h-[50vh] space-y-2 overflow-y-auto rounded-xl border border-slate-200 p-3">
-            {categoryAccess.length ? categoryAccess.map((category) => <label key={category.id} className="flex cursor-pointer items-center gap-3 rounded-lg p-2 hover:bg-slate-50"><input type="checkbox" checked={category.is_enabled} onChange={(e) => setCategoryAccess((current) => current.map((item) => item.id === category.id ? { ...item, is_enabled: e.target.checked } : item))} className="h-5 w-5"/><span className="font-medium">{category.name}</span></label>) : <p className="p-2 text-sm text-slate-500">Nessuna categoria disponibile per questa edizione.</p>}
-          </div>
-          {error && <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-          <div className="mt-5 flex justify-end gap-2"><button type="button" disabled={categorySaving} onClick={() => setCategoryTarget(null)} className="rounded-lg border px-4 py-2.5 font-semibold">Annulla</button><button type="button" disabled={categorySaving} onClick={() => void saveCategories()} className="rounded-lg bg-blue-700 px-4 py-2.5 font-bold text-white disabled:opacity-50">{categorySaving ? 'Salvataggio…' : 'Salva categorie'}</button></div>
-        </section>
-      </div>}
-      {modeTarget && <div role="dialog" aria-modal="true" aria-labelledby="user-order-modes-title" onClick={(event) => { if (event.target === event.currentTarget && !modeSaving) setModeTarget(null); }} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-        <section className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl">
-          <div className="flex items-start justify-between gap-3"><div><h3 id="user-order-modes-title" className="text-xl font-extrabold">Modalità per {modeTarget.name}</h3><p className="mt-1 text-sm text-slate-500">Edizione: {eventName}</p></div><button type="button" disabled={modeSaving} onClick={() => setModeTarget(null)} aria-label="Chiudi" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X size={20}/></button></div>
-          <p className="my-4 text-sm text-slate-600">Seleziona i flussi che l’utente può usare. Imposta anche quale viene preselezionato all’apertura della cassa.</p>
-          <div className="max-h-[50vh] space-y-2 overflow-y-auto rounded-xl border border-slate-200 p-3">
+      {editingId && editingUser && <AdminEditDialog title={`Modifica utente · ${editingUser.name}`} saving={saving || categorySaving || modeSaving || statusSaving || deleting} onClose={reset} onSubmit={(event) => {
+        event.preventDefault();
+        if (editorTab === 'DATA') void save(event);
+        else if (editorTab === 'CATEGORIES') void saveCategories();
+        else if (editorTab === 'MODES') void saveOrderModes();
+      }} saveLabel={editorTab === 'DATA' ? 'Salva dati' : editorTab === 'CATEGORIES' ? 'Salva categorie' : 'Salva modalità'} showSaveButton={editorTab !== 'ACCESS'} saveDisabled={editorTab === 'CATEGORIES' ? !eventId || categoryLoading : editorTab === 'MODES' ? !eventId || modeLoading || modeAccess.filter((mode) => mode.is_active && mode.is_enabled).length === 0 || defaultModeId === null : false} maxWidthClass="max-w-3xl">
+        <nav className="flex gap-2 overflow-x-auto border-b border-slate-200" role="tablist" aria-label="Schede utente">
+          {(editingUser.role === 'ADMIN'
+            ? [['DATA', 'Dati'], ['ACCESS', 'Accesso']] as const
+            : [['DATA', 'Dati'], ['CATEGORIES', 'Categorie'], ['MODES', 'Modalità'], ['ACCESS', 'Attiva / disattiva']] as const
+          ).map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={editorTab === key} onClick={() => {
+            setEditorTab(key); setError(''); setNotice('');
+            if (key === 'CATEGORIES') void openCategories(editingUser);
+            if (key === 'MODES') void openOrderModes(editingUser);
+          }} className={`shrink-0 border-b-2 px-3 py-2.5 text-sm font-bold ${editorTab === key ? 'border-blue-700 text-blue-800' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>{label}</button>)}
+        </nav>
+        {notice && <p role="status" className="rounded-lg bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">{notice}</p>}
+        {error && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">{error}</p>}
+
+        {editorTab === 'DATA' && <section className="space-y-3"><h3 className="font-bold">Dati utente e PIN</h3>{userFields(true)}</section>}
+
+        {editorTab === 'CATEGORIES' && <section className="space-y-4">
+          <div><h3 className="font-bold">Categorie abilitate</h3><p className="mt-1 text-sm text-slate-500">Edizione: {eventName}. Se tutte le categorie sono selezionate, saranno incluse anche quelle aggiunte in seguito.</p></div>
+          {!eventId ? <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Seleziona prima una sagra dalla sezione Sagre.</p> : categoryLoading ? <p className="text-sm text-slate-500">Caricamento categorie…</p> : <div className="max-h-[45vh] space-y-2 overflow-y-auto rounded-xl border border-slate-200 p-3">
+            {categoryAccess.length ? categoryAccess.map((category) => <label key={category.id} className="flex cursor-pointer items-center gap-3 rounded-lg p-2 hover:bg-slate-50"><input type="checkbox" checked={category.is_enabled} onChange={(event) => setCategoryAccess((current) => current.map((item) => item.id === category.id ? { ...item, is_enabled: event.target.checked } : item))} className="h-5 w-5"/><span className="font-medium">{category.name}</span></label>) : <p className="p-2 text-sm text-slate-500">Nessuna categoria configurata per questa sagra.</p>}
+          </div>}
+        </section>}
+
+        {editorTab === 'MODES' && <section className="space-y-4">
+          <div><h3 className="font-bold">Modalità d’ordine</h3><p className="mt-1 text-sm text-slate-500">Edizione: {eventName}. Seleziona i flussi utilizzabili e imposta quello predefinito.</p></div>
+          {!eventId ? <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Seleziona prima una sagra dalla sezione Sagre.</p> : modeLoading ? <p className="text-sm text-slate-500">Caricamento modalità…</p> : <div className="max-h-[45vh] space-y-2 overflow-y-auto rounded-xl border border-slate-200 p-3">
             {modeAccess.length ? modeAccess.map((mode) => <div key={mode.id} className={`flex items-center gap-3 rounded-lg p-2 ${mode.is_active ? 'hover:bg-slate-50' : 'opacity-50'}`}>
               <input type="checkbox" disabled={!mode.is_active || modeSaving} checked={mode.is_enabled && mode.is_active} onChange={(event) => {
                 const checked = event.target.checked;
@@ -241,11 +260,20 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
               <span className="min-w-0 flex-1 font-medium">{mode.name}{!mode.is_active && <span className="ml-2 text-xs text-slate-500">Disattivata</span>}</span>
               <label className="flex shrink-0 items-center gap-1 text-xs font-semibold text-slate-600"><input type="radio" disabled={!mode.is_enabled || !mode.is_active || modeSaving} checked={defaultModeId === mode.id} onChange={() => setDefaultModeId(mode.id)} name="default-order-mode"/> Predefinita</label>
             </div>) : <p className="p-2 text-sm text-slate-500">Nessuna modalità configurata in questa sagra.</p>}
-          </div>
-          {error && <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-          <div className="mt-5 flex justify-end gap-2"><button type="button" disabled={modeSaving} onClick={() => setModeTarget(null)} className="rounded-lg border px-4 py-2.5 font-semibold">Annulla</button><button type="button" disabled={modeSaving || modeAccess.filter((mode) => mode.is_active && mode.is_enabled).length === 0} onClick={() => void saveOrderModes()} className="rounded-lg bg-blue-700 px-4 py-2.5 font-bold text-white disabled:opacity-50">{modeSaving ? 'Salvataggio…' : 'Salva modalità'}</button></div>
-        </section>
-      </div>}
+          </div>}
+        </section>}
+
+        {editorTab === 'ACCESS' && <section className="space-y-4">
+          <div><h3 className="font-bold">Stato dell’accesso</h3><p className="mt-1 text-sm text-slate-500">L’utente è attualmente <strong>{editingUser.is_active ? 'attivo' : 'disattivato'}</strong>.</p></div>
+          <button type="button" disabled={editingUser.id === currentUserId || statusSaving || deleting} onClick={() => void toggleActive(editingUser)} className={`rounded-lg px-4 py-2.5 font-bold disabled:opacity-50 ${editingUser.is_active ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-900'}`}>{statusSaving ? 'Aggiornamento…' : editingUser.is_active ? 'Disattiva accesso' : 'Riattiva accesso'}</button>
+          {editingUser.id === currentUserId && <p className="text-sm text-slate-500">Non puoi disattivare o cancellare l’utente con cui hai effettuato l’accesso.</p>}
+          <div className="border-t border-slate-200 pt-4"><button type="button" disabled={editingUser.id === currentUserId || deleting || statusSaving} onClick={() => { setDeleteConfirmOpen(true); setError(''); }} className="flex items-center gap-2 rounded-lg border border-red-200 px-4 py-2.5 font-bold text-red-700 disabled:opacity-50"><Trash2 size={17}/> Elimina utente</button></div>
+          {deleteConfirmOpen && <div role="alertdialog" aria-label="Conferma eliminazione utente" className="rounded-xl border border-red-200 bg-red-50 p-4">
+            <p className="font-bold text-red-900">Eliminare definitivamente {editingUser.name}?</p><p className="mt-1 text-sm text-red-800">L’operazione può essere impedita se l’utente è collegato a ordini.</p>
+            <div className="mt-4 flex justify-end gap-2"><button type="button" disabled={deleting} onClick={() => setDeleteConfirmOpen(false)} className="rounded-lg border border-red-200 bg-white px-4 py-2 font-semibold">Annulla</button><button type="button" disabled={deleting} onClick={() => void remove(editingUser)} className="rounded-lg bg-red-700 px-4 py-2 font-bold text-white disabled:opacity-50">{deleting ? 'Eliminazione…' : 'Conferma eliminazione'}</button></div>
+          </div>}
+        </section>}
+      </AdminEditDialog>}
     </main>
   );
 }
