@@ -5,12 +5,12 @@
 - controllo in caso di coperti = 0 ******************
 - Stampare riepilogo dell'ordine anche con i prezzi da consegnare al cliente. L'idea può essere quella di non stampare ad esempio lo scontrino del bere nella stampante del bere ma di sostituirlo con il riepilogo di tutto l'ordine compreso di prezzi e totale. voglio poter scegliere in quale stampante far stampare il riepilogo e se stampare solo il riepilogo on ache l'elenco degli articoli associati a cui sarebbe associata(ad es. la lista del bere) *******************
 
-- controlli stapanti
+- controlli stapanti******************
 
-- gestione del resto
+- gestione del resto******************
+
+- REFACTOR:Gestione funzionalità per utente/sagra: creare una struttura che permette di implementare una nuova funzionalità e che possa essere associata ad un utente in modo semplice. Questo task è un task di refactor/rework sulla struttura del codice invece che una nuova feature. *****SVILUPPO FUTURO*******
 
 - scorporare init.sql da inserimento dati
-
-- errori che rimangono mostrati a video, cache?
 
 - Aggiungere super admin che gestisce cosa puo vedere l'admin

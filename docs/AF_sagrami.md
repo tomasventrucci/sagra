@@ -1,8 +1,8 @@
-# Documento di Analisi Funzionale (Rev. 2.4): Software Gestionale per Sagre
+# Documento di Analisi Funzionale (Rev. 2.5): Software Gestionale per Sagre
 
 | Attributo | Dettaglio |
 | :--- | :--- |
-| **Versione** | 2.4 (Formato del riepilogo cliente) |
+| **Versione** | 2.5 (Supporto operativo al calcolo del resto) |
 | **Stack Target** | React (Frontend) + Node.js (Backend) + PostgreSQL (DB) |
 | **Infrastruttura** | Rete Locale (LAN) Offline-First + Stampanti Termiche ESC/POS 80mm |
 
@@ -43,7 +43,7 @@ L'accesso al sistema avviene tramite selezione rapida del profilo e inserimento 
   * Il listino completo è importabile ed esportabile in CSV; l'import associa articoli a categorie e reparti tramite nome. Categorie, reparti e stampanti sono esportabili in CSV separati per la portabilità della configurazione.
   * Creazione di categorie di menu (es. Primi, Secondi, Contorni, Bevande, Dolci) con assegnazione di un **colore identificativo** e di un flag **"Categoria Bere/Bar"** (necessario per il calcolo automatico dell'Omaggio Bere).
   * Creazione e modifica dei reparti di produzione (es. Cucina, Griglia, Bar), con selezione di una stampante LAN configurata e opzione stampa coperti.
-* **Gestione Utenti:** Creazione, modifica, cancellazione e disattivazione degli utenti; ogni profilo ha nome, PIN a 4 cifre e tipologia (Amministratore, Operatore, Reparto/Cucina). Per ogni utente non amministratore l'admin può abilitare o disabilitare le categorie disponibili nella singola edizione. Per impostazione iniziale tutte le categorie sono abilitate; l'amministratore non è soggetto a restrizioni.
+* **Gestione Utenti:** Creazione, modifica, cancellazione e disattivazione degli utenti; ogni profilo ha nome, PIN a 4 cifre e tipologia (Amministratore, Operatore, Reparto/Cucina). Per ogni utente non amministratore l'admin può abilitare o disabilitare le categorie disponibili nella singola edizione e attivare l'aiuto per il calcolo del resto. Per impostazione iniziale la gestione resto è disattivata e tutte le categorie sono abilitate; l'amministratore non è soggetto a restrizioni.
 * **Anagrafica Prodotti e Variazioni:**
   * Inserimento di nome piatto, prezzo unitario, categoria, reparto di stampa e stato (attivo/nascosto).
   * Possibilità di nascondere e riattivare un articolo senza cancellarlo, così lo storico degli ordini conserva i riferimenti al prodotto.
@@ -74,7 +74,8 @@ Interfaccia ottimizzata per l'uso mobile con una mano tra i tavoli.
     3. **Sconto Percentuale (%):** Permette di selezionare una percentuale rapida (es. `10%`, `20%`, `30%`, `50%`) o inserire un valore numerico personalizzato (`1-100%`) da applicare al totale dell'ordine.
   * **Regola di Magazzino:** L'applicazione di qualsiasi sconto o omaggio **scala comunque le giacenze** dei prodotti ordinati, poiché le materie prime e le bevande vengono effettivamente erogate.
 * **Gestione Pagamento (Flessibile):**
-  * Supporto al **pagamento immediato al tavolo** (Contanti, POS mobile, o chiusura diretta a 0,00 € per gli Omaggi Totali) con calcolatore automatico del resto tramite tagli rapidi (10€, 20€, 50€).
+  * Il pagamento avviene prima della conferma e della stampa. Se la gestione resto è attiva per l'utente e il pagamento selezionato è **Contanti**, al click su **Conferma e stampa comanda** si apre un popup che mostra il totale dovuto, propone l'importo esatto e tagli/importi arrotondati per eccesso vicini al dovuto e consente l'inserimento manuale dell'importo ricevuto. Il resto è mostrato immediatamente; l'importo deve coprire il totale per poter confermare.
+  * **Conferma** nel popup completa l'invio dell'ordine e avvia la stampa; **Annulla** chiude il popup, non invia né stampa l'ordine e lascia il carrello modificabile. Per POS/Carta, utenti senza la funzione e ordini con totale zero il flusso non apre il popup. L'importo ricevuto e il resto sono un ausilio temporaneo: non modificano i dati di pagamento, non vengono stampati e non sono conservati nello storico o nelle statistiche.
   * **Pagamento al momento:** sia il cameriere al tavolo sia l'addetto alla cassa registrano il pagamento prima di confermare e stampare l'ordine. Non è previsto l'invio di ordini "Da saldare".
   * **Conferma e stampa comanda:** il comportamento dipende dalla regola configurata per la modalità d’ordine: sole comande interne, riepilogo completo sulla stampante scelta, oppure riepilogo e comanda come due ticket distinti. Se il riepilogo sostituisce la comanda di un reparto, le comande degli altri reparti restano attive.
 

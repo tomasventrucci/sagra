@@ -19,9 +19,19 @@ const DISCOUNT_OPTIONS: { type: DiscountType; label: string }[] = [
   { type: 'PERCENTAGE', label: 'Sconto %' },
 ];
 
+const cashSuggestions = (dueCents: number) => [...new Set([
+  dueCents,
+  Math.ceil(dueCents / 100) * 100,
+  ...[500, 1000, 2000, 5000, 10000].filter((amount) => amount >= dueCents),
+])].slice(0, 4);
+const formatCashInput = (cents: number) => `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`;
+const formatCashLabel = (cents: number) => (cents / 100).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
 export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false, isOpen = true, onClose }: Props) {
   const [loading, setLoading] = useState(false);
   const [coversWarningOpen, setCoversWarningOpen] = useState(false);
+  const [cashChangeOpen, setCashChangeOpen] = useState(false);
+  const [cashReceivedInput, setCashReceivedInput] = useState('');
   const [discountOpen, setDiscountOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<{ productId: number; variationId: number | null; variationName: string } | null>(null);
   const [variationApplyChoice, setVariationApplyChoice] = useState<{ productId: number; productName: string; fromId: number | null; toId: number | null; toName: string; quantity: number } | null>(null);
@@ -32,6 +42,18 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
   const cartListRef = useRef<HTMLDivElement>(null);
   const cartRowsRef = useRef(new Map<string, HTMLDivElement>());
   const previousQuantitiesRef = useRef<Map<string, number> | null>(null);
+  const dueCents = Math.round(totals.net * 100);
+  const parsedCashReceived = cashReceivedInput ? Number(cashReceivedInput) : NaN;
+  const cashReceivedCents = Number.isFinite(parsedCashReceived) ? Math.round(parsedCashReceived * 100) : NaN;
+
+  const continueSubmit = () => {
+    if (store.cashChangeEnabled && store.paymentMethod === 'CASH' && totals.net > 0) {
+      setCashReceivedInput('');
+      setCashChangeOpen(true);
+      return;
+    }
+    void submitOrder();
+  };
 
   useEffect(() => {
     const previousQuantities = previousQuantitiesRef.current;
@@ -78,10 +100,10 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
       return;
     }
 
-    await submitOrder();
+    continueSubmit();
   };
 
-  const submitOrder = async () => {
+  const submitOrder = async (receivedCents?: number) => {
     if (!selectedMode) return;
     setLoading(true);
     try {
@@ -99,6 +121,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
           discountPercentage: store.discountPercentage,
           discountReason: store.discountReason,
           paymentMethod: store.paymentMethod,
+          cashReceivedCents: receivedCents,
           items: store.items.map((i) => ({
             productId: i.product.id,
             quantity: i.quantity,
@@ -126,7 +149,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
 
   return (
     <>
-    {coversWarningOpen && <ConfirmationDialog title="Coperti pari a zero" message="Per questo ordine hai indicato 0 coperti. Vuoi proseguire con la conferma e la stampa?" cancelLabel="Annulla" confirmLabel="Conferma e stampa" onCancel={() => setCoversWarningOpen(false)} onConfirm={() => { setCoversWarningOpen(false); void submitOrder(); }}/>}
+    {coversWarningOpen && <ConfirmationDialog title="Coperti pari a zero" message="Per questo ordine hai indicato 0 coperti. Vuoi proseguire con la conferma e la stampa?" cancelLabel="Annulla" confirmLabel="Conferma e stampa" onCancel={() => setCoversWarningOpen(false)} onConfirm={() => { setCoversWarningOpen(false); continueSubmit(); }}/>}
     {mobileLayout && <button type="button" aria-label="Chiudi carrello" onClick={onClose} className="fixed inset-0 z-40 bg-slate-950/50"/>}
     <div className={mobileLayout ? 'fixed inset-x-0 bottom-0 z-50 max-h-[88dvh] overflow-y-auto rounded-t-2xl bg-white p-3 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl' : 'lg:col-span-5 lg:sticky lg:top-3 lg:h-[calc(100dvh-5rem)] lg:min-h-0 bg-white rounded-xl shadow-sm p-3 flex flex-col overflow-hidden'}>
       <div className={mobileLayout ? '' : 'flex min-h-0 flex-1 flex-col'}>
@@ -275,6 +298,30 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
           {loading ? 'INVIO IN CORSO...' : 'CONFERMA E STAMPA COMANDA'}
         </button>
       </div>
+
+      {cashChangeOpen && <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/60 p-4" role="dialog" aria-modal="true" aria-labelledby="cash-change-title">
+        <section className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl md:p-6">
+          <h2 id="cash-change-title" className="text-xl font-extrabold text-slate-900">Importo ricevuto</h2>
+          <p className="mt-1 text-sm text-slate-600">Totale da pagare: <strong>€ {totals.net.toFixed(2)}</strong>. Inserisci quanto hai incassato per calcolare il resto.</p>
+          <div className="mt-4 grid grid-cols-2 gap-2">
+            {cashSuggestions(dueCents).map((amount, index) => <button key={`${amount}-${index}`} type="button" onClick={() => setCashReceivedInput(formatCashInput(amount))} className={`rounded-xl border px-3 py-3 text-base font-bold ${cashReceivedCents === amount ? 'border-emerald-600 bg-emerald-50 text-emerald-800' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}`}>
+              {amount === dueCents ? 'Importo esatto · ' : ''}€ {formatCashLabel(amount)}
+            </button>)}
+          </div>
+          <label className="mt-4 block text-sm font-bold text-slate-700">Importo ricevuto (€)
+            <input autoFocus inputMode="decimal" type="text" value={cashReceivedInput} onChange={(event) => {
+              const normalized = event.target.value.replace(',', '.').replace(/[^\d.]/g, '');
+              const [whole, ...decimals] = normalized.split('.');
+              setCashReceivedInput(decimals.length ? `${whole}.${decimals.join('').slice(0, 2)}` : whole);
+            }} placeholder="es. 20,00" className="mt-1 w-full rounded-xl border border-slate-300 p-3 text-2xl font-extrabold tabular-nums" />
+          </label>
+          {Number.isFinite(cashReceivedCents) && cashReceivedCents >= dueCents ? <div className="mt-4 rounded-xl bg-emerald-50 p-4 text-center text-emerald-900"><span className="block text-sm font-semibold">RESTO DA CONSEGNARE</span><strong className="mt-1 block text-4xl tabular-nums">€ {((cashReceivedCents - dueCents) / 100).toFixed(2)}</strong></div> : <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm font-semibold text-amber-900">{Number.isFinite(cashReceivedCents) ? `Importo insufficiente: mancano € ${((dueCents - cashReceivedCents) / 100).toFixed(2)}.` : 'Seleziona un taglio o inserisci l’importo ricevuto.'}</p>}
+          <div className="mt-5 flex justify-end gap-2">
+            <button type="button" onClick={() => setCashChangeOpen(false)} disabled={loading} className="rounded-xl border border-slate-300 px-4 py-2.5 font-semibold text-slate-700">Annulla</button>
+            <button type="button" disabled={loading || !Number.isFinite(cashReceivedCents) || cashReceivedCents < dueCents} onClick={() => { setCashChangeOpen(false); void submitOrder(cashReceivedCents); }} className="rounded-xl bg-emerald-700 px-5 py-2.5 font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">{loading ? 'Invio…' : 'Conferma e stampa'}</button>
+          </div>
+        </section>
+      </div>}
 
       {editingItem && (() => {
         const item = store.items.find((line) => line.product.id === editingItem.productId && line.variationId === editingItem.variationId);

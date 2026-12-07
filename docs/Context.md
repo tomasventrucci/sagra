@@ -33,6 +33,7 @@ Questo file fornisce il contesto architetturale, funzionale e tecnico del proget
 5. **Stato stampanti LAN:** il server interroga le stampanti attive della sagra attiva ogni 30 secondi con `DLE EOT 1–4`; dopo creazione/modifica controlla immediatamente solo la stampante salvata e attende l'esito prima di rispondere, notificando eventuali errori anche se già presenti. Polling e stampe sono serializzati per endpoint IP/porta. `/api/printers/status` restituisce lo snapshot all'utente autenticato. Admin e operatori ricevono popup con nome configurato e IP al login, ai cambi di stato e ai problemi rilevati durante un controllo di configurazione. Gli stati carta vanno interpretati insieme a quello del coperchio: sulle due unità testate l'apertura del coperchio faceva risultare anche il sensore carta come assente.
    * Verifiche LAN: Sewoo SLK-TS100 `192.168.1.192` e LK-T32EB `192.168.1.194` rispondono a `DLE EOT 1–4`; coperchio aperto → offline/coperchio aperto; richiuso → stato normale. La SLK-TS100 ha inviato ASB spontaneo dopo `GS a 0E`; test concluso con `GS a 00`. Il monitor attuale usa polling e non lascia ASB abilitato.
 6. **UX Mobile Tablet (iPad/Android):** Gli `<input>` devono mantenere `font-size >= 16px` (`text-base` Tailwind) per evitare lo zoom automatico di Safari su iPadOS.
+7. **Calcolo resto per utente:** `users.cash_change_enabled` abilita per il singolo operatore il popup di incasso contanti: viene mostrato solo su pagamento CASH e totale positivo, dopo il click su Conferma e stampa. Ricevuto/resto sono temporanei; il server valida in centesimi che il contante copra il netto, senza conservarlo o stamparlo. POS e Annulla non avviano il flusso di stampa.
 
 ---
 
@@ -69,4 +70,22 @@ Questo file fornisce il contesto architetturale, funzionale e tecnico del proget
    * ~~Gestione articoli del menu~~ *(implementata: `AdminProductsView.tsx`, API `/api/admin/products`)*.
    * Rifornimento giacenze live (`PATCH /api/products/:id/stock`) e apertura/chiusura serata.
 4. **KDS Reparto (`/kds/:departmentId`):** Monitor web opzionale per cucina/bar.
+
+---
+
+## 6. Decisione architetturale futura: funzionalità configurabili
+
+**Stato: proposta registrata, refactor non necessario per l'applicazione attuale e non implementato.** Oggi non esiste un catalogo generale di funzionalità: le opzioni sono esplicite nei rispettivi ambiti. Esempi: `users.cash_change_enabled` è per operatore; requisiti e assegnazioni delle modalità sono per sagra e utente/sagra; `products.variation_required` è una regola dell'articolo; `is_active` descrive lo stato dell'entità. Le variabili d'ambiente (`process.env`) configurano aspetti di deployment, non autorizzazioni per utente o sagra.
+
+Non convertire automaticamente tutti i booleani in feature flag. Le regole di dominio, i permessi, le assegnazioni e lo stato delle entità devono restare modellati nel loro contesto.
+
+Se si accumulano diverse funzionalità opzionali configurabili dall'admin per utente e/o sagra, valutare un refactor ibrido:
+
+1. Catalogo tipizzato nel server: chiave stabile, ambiti ammessi (sistema, sagra, utente o utente+sagra), default e descrizione per l'interfaccia admin. Il codice resta la fonte delle funzionalità e delle loro regole.
+2. Database per i soli override di configurazione, con ambito esplicito e validazione delle chiavi contro il catalogo; evitare un contenitore JSON libero o chiavi arbitrarie non verificate.
+3. Resolver server-side del valore effettivo. Quando una funzione richiede sia disponibilità per sagra sia permesso per utente, entrambi devono consentirla; un utente non può superare un blocco della sagra. I client ricevono lo stato effettivo per visualizzare i controlli, mentre le API ripetono i controlli lato server.
+4. Variabili d'ambiente riservate a un interruttore globale di emergenza per disabilitare una funzione o a configurazioni di deployment; non usarle come configurazione ordinaria modificabile dall'admin, perché non hanno granularità utente/sagra e normalmente richiedono riavvio.
+5. Se viene introdotto il catalogo, usare `cash_change_enabled` come primo caso da migrare gradualmente, senza cambiare il comportamento visibile agli operatori. Tenere `variation_required`, `is_active` e i requisiti delle modalità fuori dal catalogo, salvo una motivazione specifica.
+
+Fino a quando non emerge tale necessità, per una nuova opzione configurabile seguire la convenzione esistente: ambito dichiarato, default esplicito, gestione admin e controllo backend. Rivalutare il catalogo quando crescono il numero di impostazioni simili e il costo di mantenerle in percorsi separati.
 

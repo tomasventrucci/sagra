@@ -3,11 +3,11 @@ import { Check, Edit3, Trash2, UserRound } from 'lucide-react';
 import { AdminEditDialog } from './AdminEditDialog';
 
 type Role = 'ADMIN' | 'OPERATOR' | 'KITCHEN';
-interface UserRecord { id: number; name: string; role: Role; is_active: boolean; created_at: string; }
-interface UserForm { name: string; pinCode: string; role: Role; is_active: boolean; }
+interface UserRecord { id: number; name: string; role: Role; is_active: boolean; cash_change_enabled: boolean; created_at: string; }
+interface UserForm { name: string; pinCode: string; role: Role; is_active: boolean; cash_change_enabled: boolean; }
 interface UserCategory { id: number; name: string; is_enabled: boolean; }
 interface UserOrderMode { id: number; name: string; is_active: boolean; is_enabled: boolean; is_default: boolean; }
-const emptyForm: UserForm = { name: '', pinCode: '', role: 'OPERATOR', is_active: true };
+const emptyForm: UserForm = { name: '', pinCode: '', role: 'OPERATOR', is_active: true, cash_change_enabled: false };
 const roleLabels: Record<Role, string> = { ADMIN: 'Amministratore', OPERATOR: 'Operatore', KITCHEN: 'Reparto / Cucina' };
 
 export function AdminUsersView({ token, currentUserId, eventId, eventName, onAuthExpired }: { token: string; currentUserId: number; eventId: number | null; eventName: string; onAuthExpired: () => void }) {
@@ -168,7 +168,7 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
 
   const edit = (user: UserRecord) => {
     setEditingId(user.id);
-    setForm({ name: user.name, pinCode: '', role: user.role, is_active: user.is_active });
+    setForm({ name: user.name, pinCode: '', role: user.role, is_active: user.is_active, cash_change_enabled: user.cash_change_enabled });
     setEditorTab('DATA'); setDeleteConfirmOpen(false); setError(''); setNotice('');
     setCategoryAccess([]); setModeAccess([]); setDefaultModeId(null);
     if (user.role !== 'ADMIN') { void openCategories(user); void openOrderModes(user); }
@@ -178,7 +178,8 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
     <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
       <label className="text-sm font-semibold text-slate-700">Nome<input required maxLength={80} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-base" /></label>
       <label className="text-sm font-semibold text-slate-700">{editing ? 'Nuovo PIN (opzionale)' : 'PIN a 4 cifre'}<input required={!editing} inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={form.pinCode} onChange={(e) => setForm({ ...form, pinCode: e.target.value.replace(/\D/g, '').slice(0, 4) })} placeholder={editing ? 'Lascia vuoto per mantenerlo' : 'es. 1234'} className="mt-1 w-full rounded-lg border border-slate-300 p-2.5 text-base" /></label>
-      <label className="text-sm font-semibold text-slate-700">Tipologia<select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5 text-base">{Object.entries(roleLabels).map(([role, label]) => <option key={role} value={role}>{label}</option>)}</select></label>
+      <label className="text-sm font-semibold text-slate-700">Tipologia<select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role, cash_change_enabled: e.target.value === 'OPERATOR' ? form.cash_change_enabled : false })} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5 text-base">{Object.entries(roleLabels).map(([role, label]) => <option key={role} value={role}>{label}</option>)}</select></label>
+      {form.role === 'OPERATOR' && <label className="md:col-span-2 flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700"><input type="checkbox" checked={form.cash_change_enabled} onChange={(e) => setForm({ ...form, cash_change_enabled: e.target.checked })} className="mt-0.5 h-5 w-5 shrink-0"/><span><strong className="block">Aiuto per il calcolo del resto</strong><span>Con pagamento in contanti, prima della stampa l’operatore inserisce quanto ha ricevuto e vede il resto da consegnare.</span></span></label>}
       {!editing && <label className="flex items-center gap-2 self-end rounded-lg bg-slate-50 p-3 text-sm font-semibold text-slate-700"><input type="checkbox" checked={form.is_active} onChange={(e) => setForm({ ...form, is_active: e.target.checked })} className="h-5 w-5"/> Accesso attivo</label>}
     </div>
   </>;

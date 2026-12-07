@@ -2,6 +2,13 @@
 
 Tutte le modifiche rilevanti, le scelte architetturali e i moduli implementati nel progetto sono documentati in questo file.
 
+## - 2026-12-07 (Aiuto resto configurabile per operatore)
+* Aggiunto il flag `cash_change_enabled` sul profilo operatore, modificabile dalla gestione utenti e disattivo per default.
+* Se abilitato, un ordine in contanti con totale positivo apre dopo il primo click su Conferma e stampa un popup con importo esatto, tagli suggeriti, inserimento manuale e resto calcolato.
+* Annulla lascia ordine e carrello modificabili; Conferma invia e stampa. POS e importo totale zero proseguono senza popup.
+* L'importo ricevuto è validato dal server in centesimi ma non viene salvato, stampato o incluso in statistiche.
+* Aggiornate AF, AT e contesto. Lo schema è definito in `server/src/db/init.sql`.
+
 ## - 2026-12-07 (Identificazione errori stampante)
 * Gli errori e i timeout di invio stampa indicano il nome assegnato alla stampante e mantengono indirizzo IP e porta.
 * Verificati dal vivo `DLE EOT 1–4` su una Sewoo SLK-TS100 e una LK-T32EB, compresi gli stati di coperchio aperto, carta esaurita e ripristino.

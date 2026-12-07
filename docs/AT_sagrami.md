@@ -1,8 +1,8 @@
-# Documento di Analisi Tecnica (Rev. 2.6): Software Gestionale per Sagre
+# Documento di Analisi Tecnica (Rev. 2.7): Software Gestionale per Sagre
 
 | Attributo | Dettaglio |
 |---|---|
-| Versione | 2.6 (Formato compatto del riepilogo cliente) |
+| Versione | 2.7 (Supporto operativo al calcolo del resto) |
 | Stack Frontend | React 18+ (TypeScript), Vite, Tailwind CSS, Zustand (State + Persist), Socket.io-client |
 | Stack Backend | Node.js (LTS), Express / Fastify, TypeScript, Socket.io, pg (node-postgres) |
 | Database | PostgreSQL 15+ (con supporto transazioni ACID e Row-Level Locking) |
@@ -74,7 +74,8 @@ CREATE TABLE users (
     name VARCHAR(80) NOT NULL,
     pin_code VARCHAR(4) NOT NULL, -- PIN rapido 4 cifre
     role VARCHAR(20) NOT NULL CHECK (role IN ('ADMIN', 'OPERATOR', 'KITCHEN')),
-    is_active BOOLEAN DEFAULT TRUE
+    is_active BOOLEAN DEFAULT TRUE,
+    cash_change_enabled BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 -- 3. Stampanti LAN e reparti
@@ -319,16 +320,18 @@ TOTALE PAGATO: 40,00 EUR
 
 > Usa il codice con cautela.
 
+`cash_change_enabled` è una preferenza globale per operatore. Al login il client la riceve insieme al profilo; nel popup di conferma contanti, l'importo ricevuto viene inviato in centesimi solo per validare la transazione. Non viene salvato nell'ordine. Se l'opzione è attiva e il totale è maggiore di zero, `orderService` richiede che l'importo ricevuto copra il totale netto ricalcolato dal server.
+
 ## 4. Specifiche API REST e WebSocket
 
 ### 4.1 Endpoint REST Principali
 
 | Metodo | Endpoint | Ruolo | Descrizione |
 |---|---|---|---|
-| POST | `/api/auth/login` | Tutti | Login tramite `{ userId, pin }`. Restituisce JWT o token sessione. |
+| POST | `/api/auth/login` | Tutti | Login tramite `{ userId, pin }`. Restituisce token sessione e flag `cash_change_enabled` del profilo. |
 | GET | `/api/printers/status` | Utente autenticato | Restituisce lo stato più recente delle stampanti attive nell'edizione attiva; il polling server invia `DLE EOT 1–4` ogni 30 secondi. |
 | GET | `/api/menu` | Operatore | Restituisce categorie, reparti, prodotti, giacenze e sole modalità abilitate per l’utente autenticato nell’edizione attiva, inclusa quella predefinita. |
-| POST | `/api/orders` | Operatore | Verifica modalità assegnata e campi richiesti, crea l’ordine, applica sconti, scala giacenze e accoda stampe. |
+| POST | `/api/orders` | Operatore | Verifica modalità assegnata e campi richiesti, crea l’ordine, applica sconti, scala giacenze e accoda stampe. Se il profilo richiede calcolo resto, contanti e totale positivo, richiede `cashReceivedCents >= net_total * 100`; il dato non viene persistito. |
 | GET | `/api/orders/my` | Operatore | Storico e righe articolo (variazione e classificazione bevanda) dell'operatore ricavato dalla sessione Bearer, limitato all'evento attivo; non accetta un `userId` fornito dal client. |
 | POST | `/api/orders/:id/reprint` | Operatore | Verifica proprietà e sagra attiva, ristampa i ticket interni e l'eventuale riepilogo cliente sulle destinazioni registrate, con dicitura `*** RISTAMPA ***`; gli esiti sono tracciati in `print_jobs.is_reprint`. |
 | PATCH | `/api/products/:id/stock` | Admin | Rifornimento rapido giacenze durante la serata (+10, +20 porzioni). |
@@ -343,7 +346,7 @@ TOTALE PAGATO: 40,00 EUR
 | POST | `/api/admin/printers/:id/test` | Admin | Invia un ticket di prova ESC/POS alla stampante dell'edizione selezionata e segnala eventuali errori di connessione. |
 | POST / PUT | `/api/admin/departments[/:id]` | Admin | Crea o modifica reparto, associandolo a `printer_id` e scegliendo la stampa coperti. |
 | GET | `/api/admin/users` | Admin | Elenca utenti e tipologie senza esporre i PIN. |
-| POST / PUT / DELETE | `/api/admin/users[/:id]` | Admin | Crea, modifica (PIN opzionale), disattiva o cancella un utente. La cancellazione rimuove anche i relativi ordini di test (`ON DELETE CASCADE`). |
+| POST / PUT / DELETE | `/api/admin/users[/:id]` | Admin | Crea, modifica (PIN opzionale), disattiva o cancella un utente; gestisce anche `cash_change_enabled` per gli operatori. La cancellazione rimuove anche i relativi ordini di test (`ON DELETE CASCADE`). |
 | GET | `/api/admin/reports/meta` | Admin | Restituisce sagre/edizioni, operatori e stampanti disponibili per i filtri/report. |
 | GET | `/api/admin/reports/summary` | Admin | Calcola KPI, pagamenti, sconti, venduto per articolo/variazione, stock e riepilogo operatori. Query: `?eventId=1&userIds=2,5,8&from=...&to=...`. Esclude ordini annullati; `UNPAID` è separato dagli incassi. |
 | POST | `/api/admin/reports/print` | Admin | Invia alla stampante selezionata i report `TOTALS` o `SHIFT`, usando gli stessi filtri della dashboard. |

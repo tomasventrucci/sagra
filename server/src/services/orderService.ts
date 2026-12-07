@@ -18,6 +18,7 @@ export interface CreateOrderInput {
   discountPercentage?: number;
   discountReason?: string;
   paymentMethod: 'CASH' | 'POS' | 'UNPAID';
+  cashReceivedCents?: number;
   items: OrderItemInput[];
 }
 
@@ -54,7 +55,7 @@ export async function createOrderTransaction(input: CreateOrderInput, io: any) {
     )).rows.map((row) => Number(row.category_id))) : null;
 
     // 2. Recupera nome operatore
-    const userRes = await client.query('SELECT name FROM users WHERE id = $1', [input.userId]);
+    const userRes = await client.query('SELECT name,cash_change_enabled FROM users WHERE id = $1', [input.userId]);
     const operatorName = userRes.rows[0]?.name || 'Operatore';
 
     // 3. Blocca e verifica giacenze + calcola totali
@@ -129,6 +130,12 @@ export async function createOrderTransaction(input: CreateOrderInput, io: any) {
     }
 
     const netTotal = Math.max(0, Math.round((grossTotal - discountAmount) * 100) / 100);
+
+    if (userRes.rows[0]?.cash_change_enabled && input.paymentMethod === 'CASH' && netTotal > 0) {
+      if (!Number.isInteger(input.cashReceivedCents) || Number(input.cashReceivedCents) < Math.round(netTotal * 100)) {
+        throw new Error('L’importo ricevuto deve coprire il totale dell’ordine.');
+      }
+    }
 
     // 5. Progressivo giornaliero
     const numRes = await client.query(

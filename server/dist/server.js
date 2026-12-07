@@ -35,7 +35,7 @@ app.get('/api/users', async (_req, res) => {
 app.post('/api/auth/login', async (req, res) => {
     try {
         const { userId, pin } = req.body;
-        const result = await db_1.pool.query('SELECT id, name, role FROM users WHERE id = $1 AND pin_code = $2 AND is_active = TRUE', [userId, pin]);
+        const result = await db_1.pool.query('SELECT id, name, role, cash_change_enabled FROM users WHERE id = $1 AND pin_code = $2 AND is_active = TRUE', [userId, pin]);
         if (result.rowCount === 0) {
             res.status(401).json({ error: 'PIN errato. Riprova.' });
             return;
@@ -507,7 +507,7 @@ app.delete('/api/admin/events/:id', requireAdmin, async (req, res) => {
 });
 app.get('/api/admin/users', requireAdmin, async (_req, res) => {
     try {
-        const result = await db_1.pool.query('SELECT id, name, role, is_active, created_at FROM users ORDER BY name, id');
+        const result = await db_1.pool.query('SELECT id, name, role, is_active, cash_change_enabled, created_at FROM users ORDER BY name, id');
         res.json(result.rows);
     }
     catch (err) {
@@ -519,9 +519,9 @@ app.post('/api/admin/users', requireAdmin, async (req, res) => {
         res.status(400).json({ error: 'Controlla nome, PIN, ruolo e stato utente.' });
         return;
     }
-    const { name, pinCode, role, is_active } = req.body;
+    const { name, pinCode, role, is_active, cash_change_enabled } = req.body;
     try {
-        const result = await db_1.pool.query('INSERT INTO users (name, pin_code, role, is_active) VALUES ($1,$2,$3,$4) RETURNING id, name, role, is_active, created_at', [name.trim(), pinCode, role, is_active !== false]);
+        const result = await db_1.pool.query('INSERT INTO users (name, pin_code, role, is_active, cash_change_enabled) VALUES ($1,$2,$3,$4,$5) RETURNING id, name, role, is_active, cash_change_enabled, created_at', [name.trim(), pinCode, role, is_active !== false, role === 'OPERATOR' && cash_change_enabled === true]);
         res.status(201).json(result.rows[0]);
     }
     catch (err) {
@@ -538,14 +538,15 @@ app.put('/api/admin/users/:id', requireAdmin, async (req, res) => {
         res.status(400).json({ error: 'Controlla nome, PIN e ruolo utente.' });
         return;
     }
-    const { name, pinCode, role, is_active } = req.body;
+    const { name, pinCode, role, is_active, cash_change_enabled } = req.body;
     try {
-        const current = await db_1.pool.query('SELECT role, is_active FROM users WHERE id = $1', [userId]);
+        const current = await db_1.pool.query('SELECT role, is_active, cash_change_enabled FROM users WHERE id = $1', [userId]);
         if (!current.rowCount) {
             res.status(404).json({ error: 'Utente non trovato.' });
             return;
         }
-        const shouldRevoke = Boolean(pinCode) || role !== current.rows[0].role || (is_active !== false) !== current.rows[0].is_active;
+        const cashChangeEnabled = role !== 'OPERATOR' ? false : typeof cash_change_enabled === 'boolean' ? cash_change_enabled : current.rows[0].cash_change_enabled;
+        const shouldRevoke = Boolean(pinCode) || role !== current.rows[0].role || (is_active !== false) !== current.rows[0].is_active || cashChangeEnabled !== current.rows[0].cash_change_enabled;
         const willRemoveAdmin = current.rows[0].role === 'ADMIN' && current.rows[0].is_active && (role !== 'ADMIN' || is_active === false);
         if (willRemoveAdmin) {
             const activeAdmins = await db_1.pool.query("SELECT COUNT(*)::integer AS count FROM users WHERE role = 'ADMIN' AND is_active = TRUE");
@@ -554,8 +555,8 @@ app.put('/api/admin/users/:id', requireAdmin, async (req, res) => {
                 return;
             }
         }
-        const result = await db_1.pool.query(`UPDATE users SET name = $1, pin_code = COALESCE($2, pin_code), role = $3, is_active = $4
-       WHERE id = $5 RETURNING id, name, role, is_active, created_at`, [name.trim(), pinCode || null, role, is_active !== false, userId]);
+        const result = await db_1.pool.query(`UPDATE users SET name = $1, pin_code = COALESCE($2, pin_code), role = $3, is_active = $4, cash_change_enabled = $5
+       WHERE id = $6 RETURNING id, name, role, is_active, cash_change_enabled, created_at`, [name.trim(), pinCode || null, role, is_active !== false, cashChangeEnabled, userId]);
         if (shouldRevoke)
             revokeUserSessions(userId);
         res.json(result.rows[0]);

@@ -43,6 +43,7 @@ interface OrderState {
   userId: number;
   operatorName: string;
   userRole: UserRole;
+  cashChangeEnabled: boolean;
   sessionToken: string;
   menuEventId: number | null;
   displayMode: DisplayMode;
@@ -58,7 +59,7 @@ interface OrderState {
   paymentMethod: 'CASH' | 'POS';
   items: CartItem[];
 
-  loginUser: (id: number, name: string, role: UserRole, token: string) => void;
+  loginUser: (id: number, name: string, role: UserRole, token: string, cashChangeEnabled: boolean) => void;
   logoutUser: () => void;
 
   setTableInfo: (tableNumber: string, customerName: string, covers: number) => void;
@@ -96,16 +97,18 @@ export const useOrderStore = create<OrderState>()(
       items: [],
       isAuthenticated: false,
       userRole: 'OPERATOR',
+      cashChangeEnabled: false,
       sessionToken: '',
       menuEventId: null,
       displayMode: initialDisplayMode(),
 
-      loginUser: (userId, operatorName, userRole, sessionToken) =>
+      loginUser: (userId, operatorName, userRole, sessionToken, cashChangeEnabled) =>
         set({
           isAuthenticated: true,
           userId,
           operatorName,
           userRole,
+          cashChangeEnabled,
           sessionToken,
         }),
 
@@ -115,6 +118,7 @@ export const useOrderStore = create<OrderState>()(
           userId: 0,
           operatorName: '',
           userRole: 'OPERATOR',
+          cashChangeEnabled: false,
           sessionToken: '',
           tableNumber: '',
           customerName: '',

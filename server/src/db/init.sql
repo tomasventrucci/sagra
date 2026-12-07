@@ -68,6 +68,7 @@ CREATE TABLE users (
     pin_code VARCHAR(4) NOT NULL,
     role VARCHAR(20) NOT NULL CHECK (role IN ('ADMIN', 'OPERATOR', 'KITCHEN')),
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    cash_change_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
 );
 
