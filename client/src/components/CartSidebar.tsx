@@ -196,7 +196,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
                       +
                     </button>
                     <span className="font-bold text-sm w-16 text-right">
-                      € {(Number(product.price) * quantity).toFixed(2)}
+                      € {((Number(product.price) + Number(product.variations.find((v) => v.id === variationId)?.price_delta ?? 0)) * quantity).toFixed(2)}
                     </span>
                   </div>
                 </div>
@@ -329,7 +329,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
         const variations = item.product.variations ?? [];
         const variationOptions = [
           ...(item.product.variation_required ? [] : [{ label: 'Senza variazione', id: null as number | null, name: '' }]),
-          ...variations.map((value) => ({ label: value.name, id: value.id, name: value.name })),
+          ...variations.map((value) => ({ label: `${value.name}${Number(value.price_delta) > 0 ? ` (+€ ${Number(value.price_delta).toFixed(2)})` : ''}`, id: value.id, name: value.name })),
         ];
         return (
           <div className="fixed inset-0 z-[60] bg-slate-950/50 p-4 flex items-center justify-center" onClick={() => setEditingItem(null)}>

@@ -19,7 +19,7 @@ exports.GENERIC_ESC_POS_DIALECT = {
     encoding: 'cp858',
     init: `${ESC}@`,
     setCodepage: (byte) => `${ESC}t${String.fromCharCode(byte)}`,
-    align: { left: `${ESC}a\x00`, center: `${ESC}a\x01` },
+    align: { left: `${ESC}a\x00`, center: `${ESC}a\x01`, right: `${ESC}a\x02` },
     bold: { on: `${ESC}E\x01`, off: `${ESC}E\x00` },
     size: { normal: `${GS}!\x00`, double: `${GS}!\x11`, doubleHeight: `${GS}!\x01` },
     buzzer: `${ESC}B\x03\x02`,
@@ -47,6 +47,8 @@ class GenericEscPosDriver {
             ? [{ text: '', section: 'footer' }, ...footerText.split(/\r?\n/).map((text) => ({ text, section: 'footer' }))]
             : [];
         for (const line of [...headerLines, ...document.lines, ...footerLines]) {
+            const font = line.section ? (isReceipt ? profile?.fonts?.receipt : profile?.fonts?.internal)?.[line.section] : 'A';
+            payload += `${ESC}M${font === 'B' ? '\x01' : '\x00'}`;
             payload += this.dialect.align[line.align ?? 'left'];
             const profileSize = line.section === 'header' ? (isReceipt ? profile?.receipt_header_size : profile?.header_size)
                 : line.section === 'orderInfo' ? (isReceipt ? profile?.receipt_order_info_size : profile?.order_info_size)
@@ -55,7 +57,8 @@ class GenericEscPosDriver {
                             : undefined;
             payload += this.dialect.size[profileSize ?? line.size ?? 'normal'];
             payload += line.bold ? this.dialect.bold.on : this.dialect.bold.off;
-            payload += `${line.text}\n`;
+            const uppercase = line.section && (isReceipt ? profile?.uppercase_sections?.receipt : profile?.uppercase_sections?.internal)?.[line.section];
+            payload += `${uppercase ? line.text.toLocaleUpperCase('it-IT') : line.text}\n`;
             payload += this.dialect.bold.off + this.dialect.size.normal;
         }
         if (document.cut !== false)

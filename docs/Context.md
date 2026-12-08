@@ -73,19 +73,4 @@ Questo file fornisce il contesto architetturale, funzionale e tecnico del proget
 
 ---
 
-## 6. Decisione architetturale futura: funzionalità configurabili
-
-**Stato: proposta registrata, refactor non necessario per l'applicazione attuale e non implementato.** Oggi non esiste un catalogo generale di funzionalità: le opzioni sono esplicite nei rispettivi ambiti. Esempi: `users.cash_change_enabled` è per operatore; requisiti e assegnazioni delle modalità sono per sagra e utente/sagra; `products.variation_required` è una regola dell'articolo; `is_active` descrive lo stato dell'entità. Le variabili d'ambiente (`process.env`) configurano aspetti di deployment, non autorizzazioni per utente o sagra.
-
-Non convertire automaticamente tutti i booleani in feature flag. Le regole di dominio, i permessi, le assegnazioni e lo stato delle entità devono restare modellati nel loro contesto.
-
-Se si accumulano diverse funzionalità opzionali configurabili dall'admin per utente e/o sagra, valutare un refactor ibrido:
-
-1. Catalogo tipizzato nel server: chiave stabile, ambiti ammessi (sistema, sagra, utente o utente+sagra), default e descrizione per l'interfaccia admin. Il codice resta la fonte delle funzionalità e delle loro regole.
-2. Database per i soli override di configurazione, con ambito esplicito e validazione delle chiavi contro il catalogo; evitare un contenitore JSON libero o chiavi arbitrarie non verificate.
-3. Resolver server-side del valore effettivo. Quando una funzione richiede sia disponibilità per sagra sia permesso per utente, entrambi devono consentirla; un utente non può superare un blocco della sagra. I client ricevono lo stato effettivo per visualizzare i controlli, mentre le API ripetono i controlli lato server.
-4. Variabili d'ambiente riservate a un interruttore globale di emergenza per disabilitare una funzione o a configurazioni di deployment; non usarle come configurazione ordinaria modificabile dall'admin, perché non hanno granularità utente/sagra e normalmente richiedono riavvio.
-5. Se viene introdotto il catalogo, usare `cash_change_enabled` come primo caso da migrare gradualmente, senza cambiare il comportamento visibile agli operatori. Tenere `variation_required`, `is_active` e i requisiti delle modalità fuori dal catalogo, salvo una motivazione specifica.
-
-Fino a quando non emerge tale necessità, per una nuova opzione configurabile seguire la convenzione esistente: ambito dichiarato, default esplicito, gestione admin e controllo backend. Rivalutare il catalogo quando crescono il numero di impostazioni simili e il costo di mantenerle in percorsi separati.
 

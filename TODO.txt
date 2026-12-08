@@ -9,8 +9,24 @@
 
 - gestione del resto******************
 
-- REFACTOR:Gestione funzionalità per utente/sagra: creare una struttura che permette di implementare una nuova funzionalità e che possa essere associata ad un utente in modo semplice. Questo task è un task di refactor/rework sulla struttura del codice invece che una nuova feature. *****SVILUPPO FUTURO*******
+- variazioni con modifica di prezzo**********
+
+- REFACTOR:Gestione funzionalità per utente/sagra: creare una struttura che permette di implementare una nuova funzionalità e che possa essere associata ad un utente in modo semplice. Questo task è un task di refactor/rework sulla struttura del codice invece che una nuova feature. *****SVILUPPO FUTURO*******KB*****
+
+- Aggiungere super admin che gestisce cosa puo vedere l'admin. *****SVILUPPO FUTURO*******KB*****
+
+- backup dei dati *****SVILUPPO FUTURO*******KB*****
+
+- log *****SVILUPPO FUTURO*******KB*****
+
+- gestione font *********
+
+- layout riepilogo scontrino *********
+
+- scegliere cosa stampare nel riepilogo ******
+
+- flag caratteri solo i maiuscolo ****
+
+- pacchetto di installazione
 
 - scorporare init.sql da inserimento dati
-
-- Aggiungere super admin che gestisce cosa puo vedere l'admin

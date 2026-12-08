@@ -26,6 +26,10 @@ L'accesso al sistema avviene tramite selezione rapida del profilo e inserimento 
 
 ## 3. Requisiti Funzionali per Modulo
 
+I profili di stampa configurano separatamente per comanda e riepilogo la visibilità di servizio, tavolo, cliente, coperti, cercapersone, operatore, numero ordine e ora. Articoli, variazioni, prezzi e totale del riepilogo restano presenti; le ristampe mantengono il contenuto originale.
+
+Le variazioni possono avere un supplemento configurabile per articolo: il prezzo finale comprende il prezzo base e il supplemento. Sconti e omaggi si applicano al prezzo completo. Nome e supplemento applicati sono conservati nella riga ordine; le statistiche mostrano il valore lordo comprensivo e separatamente i supplementi, senza sommarli due volte.
+
 ### 3.1 Modulo Configurazione e Anagrafiche (Admin)
 * **Pannello Admin:** Navigazione dedicata alle sezioni Sagre, Articoli, Stampanti, Utenti e Statistiche; il profilo amministratore non visualizza la cassa.
 * **Gestione Sagre ed Edizioni:** L'amministratore può creare sagre indipendenti (es. SagraA, SagraB) e nuove edizioni annuali vuote oppure duplicando menu e configurazione da un'edizione precedente. La duplicazione è facoltativa e, se scelta, copia categorie, articoli, variazioni, reparti e stampanti azzerando le giacenze.

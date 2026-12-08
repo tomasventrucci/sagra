@@ -102,6 +102,8 @@ const toPrinterConfig = (row: any): PrinterConfig => ({
   codepage_byte: row.codepage_byte,
   enable_buzzer: row.enable_buzzer,
   profile: {
+    fonts: row.profile_fonts ?? row.fonts,
+    uppercase_sections: row.profile_uppercase_sections ?? row.uppercase_sections,
     header_text: row.profile_header_text ?? row.header_text ?? '',
     footer_text: row.profile_footer_text ?? row.footer_text ?? '',
     header_size: row.profile_header_size ?? row.header_size ?? 'normal',
@@ -121,6 +123,10 @@ const validPrintProfile = (body: any) => typeof body.name === 'string' && body.n
   typeof body.footer_text === 'string' && body.footer_text.length <= 1000 &&
   typeof body.receipt_header_text === 'string' && body.receipt_header_text.length <= 1000 &&
   typeof body.receipt_footer_text === 'string' && body.receipt_footer_text.length <= 1000 &&
+  ['internal', 'receipt'].every((layout) => ['header','orderInfo','items','footer'].every((section) => typeof body.uppercase_sections?.[layout]?.[section] === 'boolean')) &&
+  ['internal', 'receipt'].every((layout) => ['service','table','customer','covers','pager','operator','orderNumber','time'].every((field) => typeof body.visible_fields?.[layout]?.[field] === 'boolean')) &&
+  ['internal', 'receipt'].every((layout) => ['header', 'orderInfo', 'items', 'footer'].every((section) => ['A', 'B'].includes(body.fonts?.[layout]?.[section]))) &&
+  ['left', 'right'].includes(body.receipt_price_alignment) &&
   ['header_size', 'order_info_size', 'items_size', 'footer_size', 'receipt_header_size', 'receipt_order_info_size', 'receipt_items_size', 'receipt_footer_size'].every((field) => ['normal', 'doubleHeight', 'double'].includes(body[field]));
 const validCategory = (body: any) => typeof body.name === 'string' && body.name.trim().length > 0 && body.name.trim().length <= 50 &&
   typeof body.color_hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color_hex) &&
@@ -164,7 +170,7 @@ const validProduct = (body: any) => {
     variations.every((variation: any) => variation && typeof variation === 'object' &&
       (variation.id === undefined || (Number.isInteger(variation.id) && variation.id > 0)) &&
       typeof variation.name === 'string' && variation.name.trim().length > 0 && variation.name.trim().length <= 150 &&
-      typeof variation.is_active === 'boolean') &&
+      typeof variation.is_active === 'boolean' && (variation.has_price === undefined || typeof variation.has_price === 'boolean') && Number.isFinite(Number(variation.price_delta ?? 0)) && Number(variation.price_delta ?? 0) >= 0 && Number(variation.price_delta ?? 0) <= 99999999.99) &&
     new Set(variations.map((variation: any) => variation.name.trim().toLocaleLowerCase('it'))).size === variations.length &&
     new Set(variations.filter((variation: any) => variation.id !== undefined).map((variation: any) => variation.id)).size === variations.filter((variation: any) => variation.id !== undefined).length;
   return typeof body.name === 'string' && body.name.trim().length > 0 && body.name.trim().length <= 100 &&
@@ -194,8 +200,8 @@ async function saveProductVariations(client: any, productId: number, variations:
     if (variation.id !== undefined) {
       if (!existingIds.has(variation.id)) throw new Error('Una variazione non appartiene a questo articolo.');
       await client.query(
-        'UPDATE product_variations SET name = $1, sort_order = $2, is_active = $3 WHERE id = $4',
-        [name, index, variation.is_active, variation.id]
+        'UPDATE product_variations SET name = $1, sort_order = $2, is_active = $3, has_price=$5, price_delta=$6 WHERE id = $4',
+        [name, index, variation.is_active, variation.id, variation.has_price === true, variation.has_price ? Number(variation.price_delta) : 0]
       );
       retainedIds.push(variation.id);
     } else {
@@ -205,12 +211,12 @@ async function saveProductVariations(client: any, productId: number, variations:
       );
       if (existingName.rowCount) {
         const id = existingName.rows[0].id;
-        await client.query('UPDATE product_variations SET name = $1, sort_order = $2, is_active = $3 WHERE id = $4', [name, index, variation.is_active, id]);
+        await client.query('UPDATE product_variations SET name = $1, sort_order = $2, is_active = $3, has_price=$5, price_delta=$6 WHERE id = $4', [name, index, variation.is_active, id, variation.has_price === true, variation.has_price ? Number(variation.price_delta) : 0]);
         retainedIds.push(id);
       } else {
         const inserted = await client.query(
-          'INSERT INTO product_variations (product_id, name, sort_order, is_active) VALUES ($1,$2,$3,$4) RETURNING id',
-          [productId, name, index, variation.is_active]
+          'INSERT INTO product_variations (product_id, name, sort_order, is_active,has_price,price_delta) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id',
+          [productId, name, index, variation.is_active, variation.has_price === true, variation.has_price ? Number(variation.price_delta) : 0]
         );
         retainedIds.push(inserted.rows[0].id);
       }
@@ -235,7 +241,7 @@ app.get('/api/admin/menu', requireAdmin, async (req, res) => {
                   FROM departments d JOIN printers p ON p.id=d.printer_id WHERE d.event_id=$1 ORDER BY d.name`, [eventId]),
       pool.query(`SELECT p.id, p.category_id, p.department_id, p.name, p.price, p.track_stock, p.stock_qty, p.variation_required,
                          p.sort_order, p.is_active,
-                         COALESCE(json_agg(json_build_object('id', v.id, 'name', v.name, 'is_active', v.is_active)
+                         COALESCE(json_agg(json_build_object('id', v.id, 'name', v.name, 'is_active', v.is_active, 'has_price', v.has_price, 'price_delta', v.price_delta)
                            ORDER BY v.sort_order, v.id) FILTER (WHERE v.id IS NOT NULL), '[]'::json) AS variations
                   FROM products p LEFT JOIN product_variations v ON v.product_id = p.id
                   WHERE p.event_id=$1 GROUP BY p.id ORDER BY p.sort_order, p.name`, [eventId]),
@@ -309,13 +315,13 @@ app.post('/api/admin/events', requireAdmin, async (req, res) => {
     const newId = Number(created.rows[0].id);
     const copied = { printers: 0, departments: 0, categories: 0, products: 0, printProfiles: 0, orderModes: 0 };
     if (copyConfiguration) {
-    const sourceProfiles = await client.query('SELECT id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size,receipt_header_text,receipt_footer_text,receipt_header_size,receipt_order_info_size,receipt_items_size,receipt_footer_size FROM print_profiles WHERE event_id=$1 ORDER BY id', [sourceId]);
+    const sourceProfiles = await client.query('SELECT id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size,receipt_header_text,receipt_footer_text,receipt_header_size,receipt_order_info_size,receipt_items_size,receipt_footer_size,receipt_price_alignment,fonts,visible_fields,uppercase_sections FROM print_profiles WHERE event_id=$1 ORDER BY id', [sourceId]);
     copied.printProfiles = sourceProfiles.rowCount ?? 0;
     const profileMap = new Map<number, number>();
     for (const profile of sourceProfiles.rows) {
-      const copy = await client.query(`INSERT INTO print_profiles (event_id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size,receipt_header_text,receipt_footer_text,receipt_header_size,receipt_order_info_size,receipt_items_size,receipt_footer_size)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
-        [newId, profile.name, profile.header_text, profile.footer_text, profile.header_size, profile.order_info_size, profile.items_size, profile.footer_size, profile.receipt_header_text, profile.receipt_footer_text, profile.receipt_header_size, profile.receipt_order_info_size, profile.receipt_items_size, profile.receipt_footer_size]);
+      const copy = await client.query(`INSERT INTO print_profiles (event_id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size,receipt_header_text,receipt_footer_text,receipt_header_size,receipt_order_info_size,receipt_items_size,receipt_footer_size,receipt_price_alignment,fonts,visible_fields,uppercase_sections)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id`,
+        [newId, profile.name, profile.header_text, profile.footer_text, profile.header_size, profile.order_info_size, profile.items_size, profile.footer_size, profile.receipt_header_text, profile.receipt_footer_text, profile.receipt_header_size, profile.receipt_order_info_size, profile.receipt_items_size, profile.receipt_footer_size, profile.receipt_price_alignment, JSON.stringify(profile.fonts), JSON.stringify(profile.visible_fields), JSON.stringify(profile.uppercase_sections)]);
       profileMap.set(Number(profile.id), Number(copy.rows[0].id));
     }
     const printerMap = new Map<number, number>();
@@ -347,8 +353,8 @@ app.post('/api/admin/events', requireAdmin, async (req, res) => {
     for (const product of oldProducts.rows) {
       const copy = await client.query(`INSERT INTO products (event_id,category_id,department_id,name,price,track_stock,stock_qty,variation_required,sort_order,is_active)
         VALUES ($1,$2,$3,$4,$5,$6,0,$7,$8,$9) RETURNING id`, [newId, categoryMap.get(Number(product.category_id)), departmentMap.get(Number(product.department_id)), product.name, product.price, product.track_stock, product.variation_required, product.sort_order, product.is_active]);
-      const variations = await client.query('SELECT name,sort_order,is_active FROM product_variations WHERE product_id=$1 ORDER BY sort_order,id', [product.id]);
-      for (const variation of variations.rows) await client.query('INSERT INTO product_variations (product_id,name,sort_order,is_active) VALUES ($1,$2,$3,$4)', [copy.rows[0].id, variation.name, variation.sort_order, variation.is_active]);
+      const variations = await client.query('SELECT name,sort_order,is_active,has_price,price_delta FROM product_variations WHERE product_id=$1 ORDER BY sort_order,id', [product.id]);
+      for (const variation of variations.rows) await client.query('INSERT INTO product_variations (product_id,name,sort_order,is_active,has_price,price_delta) VALUES ($1,$2,$3,$4,$5,$6)', [copy.rows[0].id, variation.name, variation.sort_order, variation.is_active, variation.has_price, variation.price_delta]);
     }
     const oldModes = await client.query('SELECT * FROM order_modes WHERE event_id=$1 ORDER BY sort_order,id', [sourceId]);
     copied.orderModes = oldModes.rowCount ?? 0;
@@ -724,7 +730,7 @@ app.get('/api/admin/print-profiles', requireAdmin, async (req, res) => {
   if (!eventId) { res.status(400).json({ error: 'Seleziona una sagra da gestire.' }); return; }
   try {
     const result = await pool.query(`SELECT pr.id,pr.name,pr.header_text,pr.footer_text,pr.header_size,pr.order_info_size,pr.items_size,pr.footer_size,
-          pr.receipt_header_text,pr.receipt_footer_text,pr.receipt_header_size,pr.receipt_order_info_size,pr.receipt_items_size,pr.receipt_footer_size,COUNT(p.id)::integer AS printer_count
+          pr.receipt_header_text,pr.receipt_footer_text,pr.receipt_header_size,pr.receipt_order_info_size,pr.receipt_items_size,pr.receipt_footer_size,pr.receipt_price_alignment,pr.fonts,pr.visible_fields,pr.uppercase_sections,COUNT(p.id)::integer AS printer_count
       FROM print_profiles pr LEFT JOIN printers p ON p.profile_id=pr.id AND p.event_id=pr.event_id
       WHERE pr.event_id=$1 GROUP BY pr.id ORDER BY pr.name`, [eventId]);
     res.json(result.rows);
@@ -735,9 +741,9 @@ app.post('/api/admin/print-profiles', requireAdmin, async (req, res) => {
   const eventId = requestEventId(req);
   if (!eventId || !validPrintProfile(req.body)) { res.status(400).json({ error: 'Controlla nome, header e footer del profilo.' }); return; }
   try {
-    const result = await pool.query(`INSERT INTO print_profiles (event_id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size,receipt_header_text,receipt_footer_text,receipt_header_size,receipt_order_info_size,receipt_items_size,receipt_footer_size)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size,receipt_header_text,receipt_footer_text,receipt_header_size,receipt_order_info_size,receipt_items_size,receipt_footer_size`,
-      [eventId, req.body.name.trim(), req.body.header_text, req.body.footer_text, req.body.header_size, req.body.order_info_size, req.body.items_size, req.body.footer_size, req.body.receipt_header_text, req.body.receipt_footer_text, req.body.receipt_header_size, req.body.receipt_order_info_size, req.body.receipt_items_size, req.body.receipt_footer_size]);
+    const result = await pool.query(`INSERT INTO print_profiles (event_id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size,receipt_header_text,receipt_footer_text,receipt_header_size,receipt_order_info_size,receipt_items_size,receipt_footer_size,receipt_price_alignment,fonts,visible_fields,uppercase_sections)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size,receipt_header_text,receipt_footer_text,receipt_header_size,receipt_order_info_size,receipt_items_size,receipt_footer_size,receipt_price_alignment,fonts,visible_fields,uppercase_sections`,
+      [eventId, req.body.name.trim(), req.body.header_text, req.body.footer_text, req.body.header_size, req.body.order_info_size, req.body.items_size, req.body.footer_size, req.body.receipt_header_text, req.body.receipt_footer_text, req.body.receipt_header_size, req.body.receipt_order_info_size, req.body.receipt_items_size, req.body.receipt_footer_size, req.body.receipt_price_alignment, JSON.stringify(req.body.fonts), JSON.stringify(req.body.visible_fields), JSON.stringify(req.body.uppercase_sections)]);
     res.status(201).json({ ...result.rows[0], printer_count: 0 });
   } catch (err: any) { res.status(400).json({ error: err.message }); }
 });
@@ -748,9 +754,9 @@ app.put('/api/admin/print-profiles/:id', requireAdmin, async (req, res) => {
   if (!eventId || !Number.isInteger(profileId) || profileId <= 0 || !validPrintProfile(req.body)) { res.status(400).json({ error: 'Controlla nome, header e footer del profilo.' }); return; }
   try {
     const result = await pool.query(`UPDATE print_profiles SET name=$1,header_text=$2,footer_text=$3,header_size=$4,order_info_size=$5,items_size=$6,footer_size=$7,
-      receipt_header_text=$8,receipt_footer_text=$9,receipt_header_size=$10,receipt_order_info_size=$11,receipt_items_size=$12,receipt_footer_size=$13
-      WHERE id=$14 AND event_id=$15 RETURNING id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size,receipt_header_text,receipt_footer_text,receipt_header_size,receipt_order_info_size,receipt_items_size,receipt_footer_size`,
-      [req.body.name.trim(), req.body.header_text, req.body.footer_text, req.body.header_size, req.body.order_info_size, req.body.items_size, req.body.footer_size, req.body.receipt_header_text, req.body.receipt_footer_text, req.body.receipt_header_size, req.body.receipt_order_info_size, req.body.receipt_items_size, req.body.receipt_footer_size, profileId, eventId]);
+      receipt_header_text=$8,receipt_footer_text=$9,receipt_header_size=$10,receipt_order_info_size=$11,receipt_items_size=$12,receipt_footer_size=$13,receipt_price_alignment=$16,fonts=$17,visible_fields=$18,uppercase_sections=$19
+      WHERE id=$14 AND event_id=$15 RETURNING id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size,receipt_header_text,receipt_footer_text,receipt_header_size,receipt_order_info_size,receipt_items_size,receipt_footer_size,receipt_price_alignment,fonts,visible_fields,uppercase_sections`,
+      [req.body.name.trim(), req.body.header_text, req.body.footer_text, req.body.header_size, req.body.order_info_size, req.body.items_size, req.body.footer_size, req.body.receipt_header_text, req.body.receipt_footer_text, req.body.receipt_header_size, req.body.receipt_order_info_size, req.body.receipt_items_size, req.body.receipt_footer_size, profileId, eventId, req.body.receipt_price_alignment, JSON.stringify(req.body.fonts), JSON.stringify(req.body.visible_fields), JSON.stringify(req.body.uppercase_sections)]);
     if (!result.rowCount) { res.status(404).json({ error: 'Profilo non trovato.' }); return; }
     const used = await pool.query('SELECT COUNT(*)::integer AS count FROM printers WHERE profile_id=$1 AND event_id=$2', [profileId, eventId]);
     res.json({ ...result.rows[0], printer_count: used.rows[0].count });
@@ -784,7 +790,7 @@ app.post('/api/admin/printers/:id/test', requireAdmin, async (req, res) => {
               pp.items_size AS profile_items_size,pp.footer_size AS profile_footer_size,
               pp.receipt_header_text AS profile_receipt_header_text,pp.receipt_footer_text AS profile_receipt_footer_text,
               pp.receipt_header_size AS profile_receipt_header_size,pp.receipt_order_info_size AS profile_receipt_order_info_size,
-              pp.receipt_items_size AS profile_receipt_items_size,pp.receipt_footer_size AS profile_receipt_footer_size
+              pp.receipt_items_size AS profile_receipt_items_size,pp.receipt_footer_size AS profile_receipt_footer_size,pp.fonts AS profile_fonts,pp.uppercase_sections AS profile_uppercase_sections
        FROM printers p JOIN print_profiles pp ON pp.id=p.profile_id AND pp.event_id=p.event_id
        WHERE p.id=$1 AND p.event_id=$2`,
       [printerId, eventId]
@@ -882,12 +888,12 @@ const loadReport = async (filters: { where: string; values: any[] }) => {
     pool.query(`SELECT o.discount_type, COALESCE(SUM(o.discount_amount),0)::numeric(12,2) AS amount, COUNT(*)::integer AS orders
                 FROM orders o WHERE ${where} AND o.discount_type <> 'NONE' GROUP BY o.discount_type`, values),
     pool.query(`SELECT c.id AS category_id, c.name AS category_name, p.id AS product_id, oi.product_name,
-                       COALESCE(v.name, '') AS variation_name, SUM(oi.quantity)::integer AS quantity,
-                       SUM(oi.quantity * oi.unit_price)::numeric(12,2) AS gross_value, p.stock_qty AS remaining_stock
+                       oi.variation_name AS variation_name, SUM(oi.quantity)::integer AS quantity,
+                       SUM(oi.quantity * (oi.unit_price + oi.variation_price))::numeric(12,2) AS gross_value, SUM(oi.quantity * oi.variation_price)::numeric(12,2) AS variation_value, p.stock_qty AS remaining_stock
                 FROM order_items oi JOIN orders o ON o.id=oi.order_id
                 JOIN products p ON p.id=oi.product_id JOIN categories c ON c.id=p.category_id
                 LEFT JOIN product_variations v ON v.id=oi.variation_id
-                WHERE ${where} GROUP BY c.id, c.name, p.id, oi.product_name, v.id, v.name, p.stock_qty
+                WHERE ${where} GROUP BY c.id, c.name, p.id, oi.product_name, oi.variation_id, oi.variation_name, p.stock_qty
                 ORDER BY c.name, oi.product_name, variation_name`, values),
     pool.query(`SELECT u.id AS user_id, u.name AS operator_name, COUNT(*)::integer AS order_count,
                        COALESCE(SUM(o.covers),0)::integer AS covers,
@@ -935,7 +941,7 @@ app.post('/api/admin/reports/print', requireAdmin, async (req, res) => {
         pp.items_size AS profile_items_size,pp.footer_size AS profile_footer_size,
         pp.receipt_header_text AS profile_receipt_header_text,pp.receipt_footer_text AS profile_receipt_footer_text,
         pp.receipt_header_size AS profile_receipt_header_size,pp.receipt_order_info_size AS profile_receipt_order_info_size,
-        pp.receipt_items_size AS profile_receipt_items_size,pp.receipt_footer_size AS profile_receipt_footer_size
+        pp.receipt_items_size AS profile_receipt_items_size,pp.receipt_footer_size AS profile_receipt_footer_size,pp.fonts AS profile_fonts,pp.uppercase_sections AS profile_uppercase_sections
       FROM printers p JOIN print_profiles pp ON pp.id=p.profile_id AND pp.event_id=p.event_id
       WHERE p.id=$1 AND p.event_id=$2 AND p.is_active=TRUE`, [Number(printerId), Number(req.body.eventId)]);
     if (!printerResult.rowCount) { res.status(400).json({ error: 'Stampante non trovata o inattiva.' }); return; }
@@ -1047,7 +1053,7 @@ app.get('/api/menu', async (_req, res) => {
     const prodRes = await pool.query(`
       SELECT p.id, p.category_id, p.department_id, p.name, p.price, p.track_stock, p.stock_qty, p.variation_required,
              p.sort_order, p.is_active, c.is_beverage,
-             COALESCE(json_agg(json_build_object('id', v.id, 'name', v.name)
+             COALESCE(json_agg(json_build_object('id', v.id, 'name', v.name, 'has_price', v.has_price, 'price_delta', v.price_delta)
                ORDER BY v.sort_order, v.id) FILTER (WHERE v.id IS NOT NULL AND v.is_active), '[]'::json) AS variations
       FROM products p 
       JOIN categories c ON p.category_id = c.id 
@@ -1096,9 +1102,9 @@ app.get('/api/orders/my', async (req, res) => {
          SELECT json_agg(json_build_object(
            'product_name', oi.product_name,
            'quantity', oi.quantity,
-           'unit_price', oi.unit_price,
+           'unit_price', oi.unit_price + oi.variation_price,
            'is_beverage', oi.is_beverage,
-           'variation_name', pv.name
+           'variation_name', oi.variation_name
          ) ORDER BY oi.id) AS items
          FROM order_items oi
          LEFT JOIN product_variations pv ON pv.id = oi.variation_id
@@ -1136,7 +1142,7 @@ app.post('/api/orders/:id/reprint', async (req, res) => {
         pp.items_size AS profile_items_size,pp.footer_size AS profile_footer_size,
         pp.receipt_header_text AS profile_receipt_header_text,pp.receipt_footer_text AS profile_receipt_footer_text,
         pp.receipt_header_size AS profile_receipt_header_size,pp.receipt_order_info_size AS profile_receipt_order_info_size,
-        pp.receipt_items_size AS profile_receipt_items_size,pp.receipt_footer_size AS profile_receipt_footer_size
+        pp.receipt_items_size AS profile_receipt_items_size,pp.receipt_footer_size AS profile_receipt_footer_size,pp.fonts AS profile_fonts,pp.uppercase_sections AS profile_uppercase_sections
       FROM print_jobs pj
       LEFT JOIN departments d ON d.id=pj.department_id AND d.is_active=TRUE
       JOIN printers p ON p.id=pj.printer_id AND p.is_active=TRUE

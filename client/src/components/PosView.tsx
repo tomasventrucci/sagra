@@ -100,7 +100,7 @@ export function PosView({
         <section role="dialog" aria-modal="true" aria-labelledby="required-variation-title" onClick={(event) => event.stopPropagation()} className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl">
           <h2 id="required-variation-title" className="text-xl font-extrabold">Scegli una variazione</h2>
           <p className="mt-1 text-slate-600">{productForVariation.name} · seleziona una variante per aggiungere l’articolo.</p>
-          <div className="mt-4 grid gap-2">{productForVariation.variations.map((variation) => <button key={variation.id} type="button" onClick={() => { store.addItem(productForVariation, variation.id, variation.name); setProductForVariation(null); }} className="min-h-12 rounded-xl border border-slate-300 px-4 py-3 text-left font-bold hover:border-blue-500 hover:bg-blue-50">{variation.name}</button>)}</div>
+          <div className="mt-4 grid gap-2">{productForVariation.variations.map((variation) => <button key={variation.id} type="button" onClick={() => { store.addItem(productForVariation, variation.id, variation.name); setProductForVariation(null); }} className="min-h-12 rounded-xl border border-slate-300 px-4 py-3 text-left font-bold hover:border-blue-500 hover:bg-blue-50">{variation.name}{Number(variation.price_delta) > 0 ? ` (+€ ${Number(variation.price_delta).toFixed(2)})` : ''}</button>)}</div>
           <button type="button" onClick={() => setProductForVariation(null)} className="mt-4 w-full rounded-xl bg-slate-100 px-4 py-3 font-semibold text-slate-700">Annulla</button>
         </section>
       </div>}

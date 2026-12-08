@@ -2,6 +2,27 @@
 
 Tutte le modifiche rilevanti, le scelte architetturali e i moduli implementati nel progetto sono documentati in questo file.
 
+## - 2026-12-08 (Maiuscolo per settore di stampa)
+* Ogni settore di comanda interna e riepilogo cliente può essere stampato in maiuscolo tramite un'opzione nel profilo, inizialmente disattivata. Le ristampe usano il profilo attuale.
+
+## - 2026-12-08 (Dati configurabili sui ticket)
+* I profili consentono di scegliere i dati ordine visibili separatamente su comanda e riepilogo cliente; le ristampe conservano i contenuti del documento originale.
+
+## - 2026-12-08 (Font nei profili di stampa)
+* Configurazione Font A/B per header, dati ordine, articoli e footer, separatamente per comanda e riepilogo. Font A è il valore iniziale; i profili copiati conservano le impostazioni.
+* Verificata la stampa dei font A e B sulle unità Sewoo SLK-TS100 e LK-T32EB.
+
+## - 2026-12-08 (Allineamento prezzi configurabile)
+* I profili di stampa consentono di scegliere l'allineamento a sinistra o destra delle righe di calcolo del riepilogo cliente; la scelta è copiata nelle nuove edizioni.
+* Ridotti a 42 caratteri i separatori dei ticket, da verificare sulla carta e sui modelli effettivamente utilizzati.
+
+## - 2026-12-08 (Allineamento prezzi riepilogo cliente)
+* Le righe di calcolo degli articoli nel riepilogo cliente sono allineate a destra, con la virgola decimale e il totale incolonnato.
+
+## - 2026-12-08 (Supplementi delle variazioni)
+* Configurazione del supplemento per variazione, calcolo nel carrello e nell'ordine, snapshot su riga e aggiornamento di stampe, storico e statistiche.
+* I supplementi sono inclusi nel lordo e mostrati separatamente nelle statistiche e nell'esportazione Excel. Import/export CSV e copia delle edizioni conservano la configurazione.
+
 ## - 2026-12-07 (Aiuto resto configurabile per operatore)
 * Aggiunto il flag `cash_change_enabled` sul profilo operatore, modificabile dalla gestione utenti e disattivo per default.
 * Se abilitato, un ordine in contanti con totale positivo apre dopo il primo click su Conferma e stampa un popup con importo esatto, tagli suggeriti, inserimento manuale e resto calcolato.

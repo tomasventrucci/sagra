@@ -56,6 +56,10 @@ CREATE TABLE print_profiles (
     receipt_header_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (receipt_header_size IN ('normal','doubleHeight','double')),
     receipt_order_info_size VARCHAR(20) NOT NULL DEFAULT 'double' CHECK (receipt_order_info_size IN ('normal','doubleHeight','double')),
     receipt_items_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (receipt_items_size IN ('normal','doubleHeight','double')),
+    visible_fields JSONB NOT NULL DEFAULT '{"internal":{"service":true,"table":true,"customer":true,"covers":true,"pager":true,"operator":true,"orderNumber":true,"time":true},"receipt":{"service":true,"table":true,"customer":true,"covers":true,"pager":true,"operator":true,"orderNumber":true,"time":true}}'::jsonb,
+    uppercase_sections JSONB NOT NULL DEFAULT '{"internal":{"header":false,"orderInfo":false,"items":false,"footer":false},"receipt":{"header":false,"orderInfo":false,"items":false,"footer":false}}'::jsonb,
+    fonts JSONB NOT NULL DEFAULT '{"internal":{"header":"A","orderInfo":"A","items":"A","footer":"A"},"receipt":{"header":"A","orderInfo":"A","items":"A","footer":"A"}}'::jsonb,
+    receipt_price_alignment VARCHAR(6) NOT NULL DEFAULT 'right' CHECK (receipt_price_alignment IN ('left','right')),
     receipt_footer_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (receipt_footer_size IN ('normal','doubleHeight','double')),
     CONSTRAINT uq_print_profiles_id_event UNIQUE (id, event_id)
 );
@@ -194,6 +198,8 @@ CREATE TABLE product_variations (
     id SERIAL PRIMARY KEY,
     product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
     name VARCHAR(150) NOT NULL,
+    has_price BOOLEAN NOT NULL DEFAULT FALSE,
+    price_delta NUMERIC(10,2) NOT NULL DEFAULT 0 CHECK (price_delta >= 0),
     sort_order INTEGER NOT NULL DEFAULT 0,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
@@ -246,6 +252,8 @@ CREATE TABLE order_items (
     quantity INTEGER NOT NULL CHECK (quantity >= 1),
     is_beverage BOOLEAN NOT NULL DEFAULT FALSE,
     variation_id INTEGER REFERENCES product_variations(id) ON DELETE RESTRICT,
+    variation_name VARCHAR(150) NOT NULL DEFAULT '',
+    variation_price NUMERIC(10,2) NOT NULL DEFAULT 0 CHECK (variation_price >= 0),
     kds_status VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (kds_status IN ('PENDING', 'DONE')),
     CONSTRAINT fk_order_items_order_event FOREIGN KEY (event_id, order_id) REFERENCES orders(event_id, id) ON DELETE CASCADE,
     CONSTRAINT fk_order_items_product_event FOREIGN KEY (event_id, product_id) REFERENCES products(event_id, id) ON DELETE RESTRICT,

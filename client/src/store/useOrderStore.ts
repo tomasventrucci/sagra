@@ -19,7 +19,7 @@ export interface Product {
   variations: ProductVariation[];
 }
 
-export interface ProductVariation { id: number; name: string; }
+export interface ProductVariation { id: number; name: string; has_price: boolean; price_delta: number; }
 export interface OrderMode {
   id: number;
   name: string;
@@ -248,7 +248,8 @@ export const useOrderStore = create<OrderState>()(
         let beverageTotal = 0;
 
         for (const item of items) {
-          const line = Number(item.product.price) * item.quantity;
+          const variationPrice = Number(item.product.variations.find((variation) => variation.id === item.variationId)?.price_delta ?? 0);
+          const line = (Number(item.product.price) + variationPrice) * item.quantity;
           gross += line;
           if (item.product.is_beverage) beverageTotal += line;
         }

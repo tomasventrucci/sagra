@@ -19,6 +19,14 @@ L'intero ecosistema gira all'interno della rete locale della sagra, eliminando q
 
 ## 2. Schema del Database (PostgreSQL)
 
+`print_profiles.uppercase_sections` configura la conversione in maiuscolo per settore e layout. Il driver converte il testo al momento della stampa, senza modificare il documento salvato; la ristampa usa il profilo attuale.
+
+`print_profiles.visible_fields` contiene i flag per ciascun dato ordine nei layout `internal` e `receipt`; i documenti vengono generati secondo il profilo e salvati per le ristampe.
+
+I profili di stampa conservano in `fonts` il font A o B per header, dati ordine, articoli e footer, separatamente per comanda interna e riepilogo cliente. Il driver seleziona il font per ogni riga tramite ESC/POS; la ristampa applica il profilo attuale della stampante. Il font A è il valore predefinito.
+
+Le variazioni salvano `has_price` e `price_delta`; `order_items` conserva il prezzo base in `unit_price` e gli snapshot `variation_name` e `variation_price`. Il server calcola totale, sconti e stampa con la somma dei prezzi. Le statistiche calcolano il lordo e separatamente il valore dei supplementi dagli snapshot delle righe.
+
 La tabella `print_profiles` memorizza per ogni edizione due layout: quello della comanda interna (`header_text`, `footer_text` e relative dimensioni) e quello del riepilogo cliente (`receipt_header_text`, `receipt_footer_text` e relative dimensioni). Le dimensioni ammesse sono `normal`, `doubleHeight` e `double`; header e footer vengono inclusi solo se valorizzati. Ogni stampante referenzia un profilo della stessa edizione tramite `profile_id`; la duplicazione dell'edizione copia entrambi i layout.
 
 ```sql

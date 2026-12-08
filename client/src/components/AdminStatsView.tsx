@@ -6,7 +6,7 @@ import { downloadXlsx, type XlsxCell, type XlsxSheet } from '../utils/xlsxExport
 interface EventRecord { id: number; name: string; is_active: boolean; opened_at: string; closed_at: string | null; }
 interface Operator { id: number; name: string; role?: string; is_active?: boolean; }
 interface PrinterRecord { id: number; name: string; event_id: number; event_name: string; }
-interface ProductSale { category_id: number; category_name: string; product_id: number; product_name: string; variation_name: string; quantity: number; gross_value: number; remaining_stock: number; }
+interface ProductSale { category_id: number; category_name: string; product_id: number; product_name: string; variation_name: string; quantity: number; gross_value: number; variation_value: number; remaining_stock: number; }
 interface Report { totals: Record<string, number>; payments: Record<string, { amount: number; orders: number }>; discounts: Record<string, { amount: number; orders: number }>; products: ProductSale[]; operators: { user_id: number; operator_name: string; order_count: number; covers: number; gross_total: number; discount_total: number; cash_net: number; pos_net: number; unpaid: number }[]; }
 const euro = (value: unknown) => `€ ${Number(value ?? 0).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -18,8 +18,9 @@ const aggregateProductSales = (sales: ProductSale[]) => {
     if (existing) {
       existing.quantity += Number(sale.quantity);
       existing.gross_value = Number(existing.gross_value) + Number(sale.gross_value);
+      existing.variation_value = Number(existing.variation_value) + Number(sale.variation_value);
     } else {
-      rows.set(key, { ...sale, variation_name: '', quantity: Number(sale.quantity), gross_value: Number(sale.gross_value) });
+      rows.set(key, { ...sale, variation_name: '', quantity: Number(sale.quantity), gross_value: Number(sale.gross_value), variation_value: Number(sale.variation_value) });
     }
   }
   return [...rows.values()];
@@ -123,21 +124,21 @@ export function AdminStatsView({ token, onAuthExpired }: { token: string; onAuth
     ];
     const articleRows: XlsxCell[][] = [
       ...filterRows,
-      ['Categoria', 'Articolo', 'Tipo riga', 'Variazione', 'Quantità', 'Valore lordo (€)', 'Giacenza attuale'],
+      ['Categoria', 'Articolo', 'Tipo riga', 'Variazione', 'Quantità', 'Valore lordo (€)', 'Supplementi (€)', 'Giacenza attuale'],
       ['Servizio', 'Coperti', { value: 'Totale coperti', style: 'header' }, '', { value: Number(report.totals.covers ?? 0), style: 'integerBold' }, '', ''],
     ];
     const articleTotals = aggregateProductSales(report.products);
     for (const total of articleTotals) {
       articleRows.push([
         total.category_name, total.product_name, { value: 'Totale articolo', style: 'header' }, '',
-        { value: Number(total.quantity), style: 'integerBold' }, { value: Number(total.gross_value), style: 'moneyBold' },
+        { value: Number(total.quantity), style: 'integerBold' }, { value: Number(total.gross_value), style: 'moneyBold' }, { value: Number(total.variation_value), style: 'moneyBold' },
         { value: Number(total.remaining_stock), style: 'integerBold' },
       ]);
       const details = report.products.filter((row) => row.category_id === total.category_id && row.product_id === total.product_id && row.product_name === total.product_name);
       if (details.some((row) => row.variation_name)) {
         for (const detail of details) articleRows.push([
           detail.category_name, detail.product_name, 'Dettaglio variazione', detail.variation_name || 'Senza variazione',
-          { value: Number(detail.quantity), style: 'integer' }, { value: Number(detail.gross_value), style: 'money' }, '',
+          { value: Number(detail.quantity), style: 'integer' }, { value: Number(detail.gross_value), style: 'money' }, { value: Number(detail.variation_value), style: 'money' }, '',
         ]);
       }
     }
@@ -181,7 +182,7 @@ export function AdminStatsView({ token, onAuthExpired }: { token: string; onAuth
         <section className="rounded-2xl border border-slate-200 bg-white p-4"><h3 className="font-bold text-lg">Incassi per pagamento</h3><div className="mt-3 divide-y divide-slate-100">{[['CASH', 'Contanti'], ['POS', 'POS / carta'], ['UNPAID', 'Da incassare']].map(([key, label]) => <div key={key} className="flex justify-between py-3"><span>{label}</span><strong>{euro(report.payments[key]?.amount)}</strong></div>)}</div><p className="mt-2 text-sm text-slate-500">Netto totale ordini: {euro(report.totals.net_total)}</p></section>
         <section className="rounded-2xl border border-slate-200 bg-white p-4"><h3 className="font-bold text-lg">Sconti e omaggi</h3><div className="mt-3 divide-y divide-slate-100">{Object.entries(discountLabels).map(([key, label]) => <div key={key} className="flex justify-between py-3"><span>{label}</span><strong>{euro(report.discounts[key]?.amount)}</strong></div>)}</div></section>
       </div>
-      <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-4"><div><h3 className="font-bold text-lg">Articoli venduti per categoria</h3><p className="text-sm text-slate-500">Quantità comprensive degli articoli omaggiati; il valore è lordo prima degli sconti ordine.</p></div><label className="flex items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-sm font-semibold"><input type="checkbox" checked={showVariationDetails} onChange={(e) => setShowVariationDetails(e.target.checked)} className="h-5 w-5"/> Mostra dettaglio variazioni</label></div>{displayedProducts.length ? <div className="divide-y divide-slate-100">{Object.entries(grouped).map(([category, rows]) => <div key={category}><h4 className="bg-slate-50 px-4 py-2 font-bold text-slate-800">{category}</h4>{rows.map((row, i) => <div key={`${row.product_id}:${row.variation_name}:${i}`} className="grid grid-cols-[1fr_auto_auto] gap-3 px-4 py-3 text-sm"><span>{row.product_name}{showVariationDetails && <span className="block text-xs text-blue-700">Variazione: {row.variation_name || 'Senza variazione'}</span>}</span><span className="text-right">{row.quantity} pz · stock {row.remaining_stock}</span><strong className="text-right">{euro(row.gross_value)}</strong></div>)}</div>)}</div> : <p className="p-5 text-slate-500">Nessun articolo venduto con questi filtri.</p>}</section>
+      <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-4"><div><h3 className="font-bold text-lg">Articoli venduti per categoria</h3><p className="text-sm text-slate-500">Quantità comprensive degli articoli omaggiati; il valore è lordo prima degli sconti ordine.</p></div><label className="flex items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-sm font-semibold"><input type="checkbox" checked={showVariationDetails} onChange={(e) => setShowVariationDetails(e.target.checked)} className="h-5 w-5"/> Mostra dettaglio variazioni</label></div>{displayedProducts.length ? <div className="divide-y divide-slate-100">{Object.entries(grouped).map(([category, rows]) => <div key={category}><h4 className="bg-slate-50 px-4 py-2 font-bold text-slate-800">{category}</h4>{rows.map((row, i) => <div key={`${row.product_id}:${row.variation_name}:${i}`} className="grid grid-cols-[1fr_auto_auto] gap-3 px-4 py-3 text-sm"><span>{row.product_name}{showVariationDetails && <span className="block text-xs text-blue-700">Variazione: {row.variation_name || 'Senza variazione'}</span>}</span><span className="text-right">{row.quantity} pz · stock {row.remaining_stock}</span><strong className="text-right">{euro(row.gross_value)}<span className="block text-xs font-normal text-slate-500">di cui supplementi {euro(row.variation_value)}</span></strong></div>)}</div>)}</div> : <p className="p-5 text-slate-500">Nessun articolo venduto con questi filtri.</p>}</section>
       <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden"><div className="p-4 border-b border-slate-100"><h3 className="font-bold text-lg">Riepilogo operatori</h3></div>{report.operators.length ? <div className="overflow-x-auto"><table className="w-full text-sm"><thead className="bg-slate-50 text-left"><tr><th className="p-3">Operatore</th><th className="p-3">Ordini</th><th className="p-3">Coperti</th><th className="p-3">Sconti</th><th className="p-3">Contanti</th><th className="p-3">POS</th><th className="p-3">Incassato</th><th className="p-3">Non pagato</th></tr></thead><tbody className="divide-y">{report.operators.map((row) => <tr key={row.user_id}><td className="p-3 font-semibold">{row.operator_name}</td><td className="p-3">{row.order_count}</td><td className="p-3">{row.covers}</td><td className="p-3">{euro(row.discount_total)}</td><td className="p-3">{euro(row.cash_net)}</td><td className="p-3">{euro(row.pos_net)}</td><td className="p-3 font-bold">{euro(Number(row.cash_net) + Number(row.pos_net))}</td><td className="p-3">{euro(row.unpaid)}</td></tr>)}</tbody></table></div> : <p className="p-5 text-slate-500">Nessun ordine registrato.</p>}</section>
       <div className="flex flex-wrap gap-3"><button type="button" disabled={loading || !report} onClick={exportXlsx} className="rounded-xl border border-slate-300 px-4 py-3 font-bold text-slate-800 disabled:opacity-50"><Download className="inline mr-2" size={18}/>Esporta Excel (.xlsx)</button><button type="button" disabled={printing || !printerId} onClick={() => void printReport('TOTALS')} className="rounded-xl bg-blue-700 px-4 py-3 font-bold text-white disabled:opacity-50"><Printer className="inline mr-2" size={18}/>{printing ? 'Invio…' : 'Stampa totali attuali'}</button><button type="button" disabled={printing || !printerId || !selectedUsers.length} onClick={() => void printReport('SHIFT')} className="rounded-xl border border-blue-700 px-4 py-3 font-bold text-blue-800 disabled:opacity-50"><Printer className="inline mr-2" size={18}/>{printing ? 'Invio…' : 'Stampa chiusura turno selezionati'}</button></div>
     </>}

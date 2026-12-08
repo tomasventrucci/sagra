@@ -48,7 +48,7 @@ async function createOrderTransaction(input, io) {
                 c.is_beverage, d.name AS dept_name, d.printer_id, pr.name AS printer_name, pr.manufacturer, pr.model,
                 pr.printer_ip, pr.printer_port, pr.codepage_byte, pr.enable_buzzer, d.print_covers,
                 pp.header_text, pp.footer_text, pp.header_size, pp.order_info_size, pp.items_size, pp.footer_size,
-                pp.receipt_header_text, pp.receipt_footer_text, pp.receipt_header_size, pp.receipt_order_info_size, pp.receipt_items_size, pp.receipt_footer_size
+                pp.receipt_header_text, pp.receipt_footer_text, pp.receipt_header_size, pp.receipt_order_info_size, pp.receipt_items_size, pp.receipt_footer_size, pp.fonts, pp.visible_fields, pp.uppercase_sections
          FROM products p
          JOIN categories c ON p.category_id = c.id
          JOIN departments d ON p.department_id = d.id
@@ -66,15 +66,17 @@ async function createOrderTransaction(input, io) {
                 throw new Error(`Seleziona una variazione per: ${prod.name}.`);
             let variationId = null;
             let variationName = '';
+            let variationPrice = 0;
             if (item.variationId !== undefined && item.variationId !== null) {
                 if (!Number.isInteger(item.variationId) || item.variationId <= 0)
                     throw new Error(`Variazione non valida per: ${prod.name}`);
-                const variationRes = await client.query(`SELECT id, name FROM product_variations
+                const variationRes = await client.query(`SELECT id, name, price_delta FROM product_variations
            WHERE id = $1 AND product_id = $2 AND is_active = TRUE FOR SHARE`, [item.variationId, prod.id]);
                 if (!variationRes.rowCount)
                     throw new Error(`Variazione non valida per: ${prod.name}`);
                 variationId = variationRes.rows[0].id;
                 variationName = variationRes.rows[0].name;
+                variationPrice = Number(variationRes.rows[0].price_delta);
             }
             if (prod.track_stock && prod.stock_qty < item.quantity) {
                 throw new Error(`Giacenza esaurita per: ${prod.name} (rimasti: ${prod.stock_qty})`);
@@ -84,11 +86,11 @@ async function createOrderTransaction(input, io) {
                 await client.query('UPDATE products SET stock_qty = $1 WHERE id = $2', [newQty, prod.id]);
                 updatedStocks.push({ productId: prod.id, stockQty: newQty });
             }
-            const lineTotal = Number(prod.price) * item.quantity;
+            const lineTotal = (Number(prod.price) + variationPrice) * item.quantity;
             grossTotal += lineTotal;
             if (prod.is_beverage)
                 beverageTotal += lineTotal;
-            processedItems.push({ ...prod, quantity: item.quantity, variationId, variationName });
+            processedItems.push({ ...prod, quantity: item.quantity, variationId, variationName, variationPrice });
         }
         // 4. Calcolo Sconto
         let discountAmount = 0;
@@ -130,8 +132,8 @@ async function createOrderTransaction(input, io) {
         const itemsByDept = new Map();
         for (const item of processedItems) {
             await client.query(`INSERT INTO order_items (event_id, order_id, product_id, department_id, product_name, unit_price, quantity,
-          is_beverage, variation_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [eventId, orderId, item.id, item.department_id, item.name, item.price, item.quantity, item.is_beverage, item.variationId]);
+          is_beverage, variation_id, variation_name, variation_price)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [eventId, orderId, item.id, item.department_id, item.name, item.price, item.quantity, item.is_beverage, item.variationId, item.variationName, item.variationPrice]);
             if (!itemsByDept.has(item.department_id))
                 itemsByDept.set(item.department_id, []);
             itemsByDept.get(item.department_id).push(item);
@@ -142,19 +144,20 @@ async function createOrderTransaction(input, io) {
             const deptInfo = deptItems[0];
             if (Number(orderMode.receipt_replaces_department_id) === deptId)
                 continue;
+            const visible = deptInfo.visible_fields?.internal ?? {};
             const document = { kind: 'INTERNAL', lines: [
-                    { text: `=== ${deptInfo.dept_name.toUpperCase()} ===`, align: 'center', bold: true, section: 'header' },
-                    { text: `SERVIZIO: ${orderMode.name.toUpperCase()}`, size: 'double', section: 'orderInfo' },
+                    { text: `=== ${deptInfo.dept_name} ===`, align: 'center', bold: true, section: 'header' },
+                    ...(visible.service !== false ? [{ text: `SERVIZIO: ${orderMode.name}`, size: 'double', section: 'orderInfo' }] : []),
                 ] };
-            if (tableNumber)
+            if (tableNumber && visible.table !== false)
                 document.lines.push({ text: `TAVOLO: ${tableNumber}`, size: 'double', section: 'orderInfo' });
-            if (customerName)
-                document.lines.push({ text: `CLIENTE: ${customerName.toUpperCase()}`, size: 'double', section: 'orderInfo' });
-            if (orderMode.requires_pager && pickupCode)
+            if (customerName && visible.customer !== false)
+                document.lines.push({ text: `CLIENTE: ${customerName}`, size: 'double', section: 'orderInfo' });
+            if (orderMode.requires_pager && pickupCode && visible.pager !== false)
                 document.lines.push({ text: `CERCAPERSONE: ${pickupCode}`, size: 'double', section: 'orderInfo' });
-            if (deptInfo.print_covers && orderMode.requires_covers)
+            if (deptInfo.print_covers && orderMode.requires_covers && visible.covers !== false)
                 document.lines.push({ text: `COPERTI: ${covers}`, size: 'double', section: 'orderInfo' });
-            document.lines.push({ text: '------------------------------------------------' }, { text: `Ordine #${dailyNumber} | Op: ${operatorName} | ${timeStr}` }, { text: '------------------------------------------------' });
+            document.lines.push({ text: '------------------------------------------' }, { text: [visible.orderNumber !== false ? `Ordine #${dailyNumber}` : '', visible.operator !== false ? `Op: ${operatorName}` : '', visible.time !== false ? timeStr : ''].filter(Boolean).join(' | ') }, { text: '------------------------------------------' });
             for (const it of deptItems) {
                 document.lines.push({ text: `${it.quantity}x ${it.name}`, bold: true, size: 'doubleHeight', section: 'items' });
                 if (it.variationName)
@@ -167,6 +170,7 @@ async function createOrderTransaction(input, io) {
                 printer_ip: deptInfo.printer_ip, printer_port: deptInfo.printer_port,
                 codepage_byte: deptInfo.codepage_byte, enable_buzzer: deptInfo.enable_buzzer,
                 profile: {
+                    fonts: deptInfo.fonts, uppercase_sections: deptInfo.uppercase_sections,
                     header_text: deptInfo.header_text, footer_text: deptInfo.footer_text,
                     header_size: deptInfo.header_size, order_info_size: deptInfo.order_info_size,
                     items_size: deptInfo.items_size, footer_size: deptInfo.footer_size,
@@ -188,38 +192,39 @@ async function createOrderTransaction(input, io) {
         if (orderMode.receipt_printer_id) {
             const receiptPrinterResult = await client.query(`SELECT p.name AS printer_name,p.manufacturer,p.model,p.printer_ip,p.printer_port,p.codepage_byte,p.enable_buzzer,
           pp.header_text,pp.footer_text,pp.header_size,pp.order_info_size,pp.items_size,pp.footer_size,
-          pp.receipt_header_text,pp.receipt_footer_text,pp.receipt_header_size,pp.receipt_order_info_size,pp.receipt_items_size,pp.receipt_footer_size
+          pp.receipt_header_text,pp.receipt_footer_text,pp.receipt_header_size,pp.receipt_order_info_size,pp.receipt_items_size,pp.receipt_footer_size,pp.receipt_price_alignment,pp.fonts,pp.visible_fields,pp.uppercase_sections
         FROM printers p JOIN print_profiles pp ON pp.id=p.profile_id AND pp.event_id=p.event_id
         WHERE p.id=$1 AND p.event_id=$2 AND p.is_active=TRUE`, [orderMode.receipt_printer_id, eventId]);
             if (!receiptPrinterResult.rowCount)
                 throw new Error('La stampante del riepilogo cliente non è disponibile.');
             const receiptPrinter = receiptPrinterResult.rows[0];
+            const receiptVisible = receiptPrinter.visible_fields?.receipt ?? {};
             const receiptDocument = { kind: 'CUSTOMER_RECEIPT', lines: [
                     { text: 'RIEPILOGO ORDINE', align: 'center', bold: true, size: 'double', section: 'orderInfo' },
-                    { text: `SERVIZIO: ${orderMode.name.toUpperCase()}`, section: 'orderInfo' },
-                    { text: `Ordine #${dailyNumber} | ${timeStr}`, section: 'orderInfo' },
+                    ...(receiptVisible.service !== false ? [{ text: `SERVIZIO: ${orderMode.name}`, section: 'orderInfo' }] : []),
+                    { text: [receiptVisible.orderNumber !== false ? `Ordine #${dailyNumber}` : '', receiptVisible.time !== false ? timeStr : ''].filter(Boolean).join(' | '), section: 'orderInfo' },
                 ] };
             const tableAndCovers = [];
-            if (tableNumber)
+            if (tableNumber && receiptVisible.table !== false)
                 tableAndCovers.push(`TAVOLO: ${tableNumber}`);
-            if (orderMode.requires_covers)
+            if (orderMode.requires_covers && receiptVisible.covers !== false)
                 tableAndCovers.push(`COPERTI: ${covers}`);
             if (tableAndCovers.length)
                 receiptDocument.lines.push({ text: tableAndCovers.join('   |   '), section: 'orderInfo' });
-            if (customerName)
-                receiptDocument.lines.push({ text: `CLIENTE: ${customerName.toUpperCase()}`, section: 'orderInfo' });
-            if (pickupCode)
+            if (customerName && receiptVisible.customer !== false)
+                receiptDocument.lines.push({ text: `CLIENTE: ${customerName}`, section: 'orderInfo' });
+            if (pickupCode && receiptVisible.pager !== false)
                 receiptDocument.lines.push({ text: `CERCAPERSONE: ${pickupCode}`, section: 'orderInfo' });
-            receiptDocument.lines.push({ text: `OPERATORE: ${operatorName}`, section: 'orderInfo' }, { text: '------------------------------------------------' }, { text: 'ARTICOLI', bold: true, section: 'items' });
+            receiptDocument.lines.push(...(receiptVisible.operator !== false ? [{ text: `OPERATORE: ${operatorName}`, section: 'orderInfo' }] : []), { text: '------------------------------------------' }, { text: 'ARTICOLI', bold: true, section: 'items' });
             for (const item of processedItems) {
-                const unitPrice = Number(item.price);
+                const unitPrice = Number(item.price) + item.variationPrice;
                 const rowTotal = unitPrice * Number(item.quantity);
                 receiptDocument.lines.push({ text: `${item.quantity}x ${item.name}`, bold: true, section: 'items' });
                 if (item.variationName)
                     receiptDocument.lines.push({ text: `   Variazione: ${item.variationName}`, section: 'items' });
-                receiptDocument.lines.push({ text: `   ${unitPrice.toFixed(2)} EUR x ${item.quantity} = ${rowTotal.toFixed(2)} EUR`, section: 'items' });
+                receiptDocument.lines.push({ text: `${unitPrice.toFixed(2).replace('.', ',')} x ${item.quantity} = ${rowTotal.toFixed(2).replace('.', ',')} EUR`, align: receiptPrinter.receipt_price_alignment === 'left' ? 'left' : 'right', section: 'items' });
             }
-            receiptDocument.lines.push({ text: '------------------------------------------------' });
+            receiptDocument.lines.push({ text: '------------------------------------------' });
             if (discountAmount > 0) {
                 const discountLabels = { FREE_DRINKS: 'Omaggio bere', FREE_ALL: 'Omaggio totale', PERCENTAGE: `Sconto ${perc}%` };
                 receiptDocument.lines.push({ text: `${discountLabels[input.discountType] ?? 'Sconto'}: -${discountAmount.toFixed(2)} EUR`, section: 'orderInfo' });
@@ -234,6 +239,7 @@ async function createOrderTransaction(input, io) {
                 printer_ip: receiptPrinter.printer_ip, printer_port: receiptPrinter.printer_port,
                 codepage_byte: receiptPrinter.codepage_byte, enable_buzzer: receiptPrinter.enable_buzzer,
                 profile: {
+                    fonts: receiptPrinter.fonts, uppercase_sections: receiptPrinter.uppercase_sections,
                     header_text: receiptPrinter.header_text, footer_text: receiptPrinter.footer_text,
                     header_size: receiptPrinter.header_size, order_info_size: receiptPrinter.order_info_size,
                     items_size: receiptPrinter.items_size, footer_size: receiptPrinter.footer_size,
