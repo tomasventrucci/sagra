@@ -1,34 +1,34 @@
+DONE:
 - Sistemare menù utenti ********************
 - gestione stampanti strutturata*********************
 - dimensioni caratteri scontrino ******************
 - struttura popup per gli errori generico ***************
 - controllo in caso di coperti = 0 ******************
 - Stampare riepilogo dell'ordine anche con i prezzi da consegnare al cliente. L'idea può essere quella di non stampare ad esempio lo scontrino del bere nella stampante del bere ma di sostituirlo con il riepilogo di tutto l'ordine compreso di prezzi e totale. voglio poter scegliere in quale stampante far stampare il riepilogo e se stampare solo il riepilogo on ache l'elenco degli articoli associati a cui sarebbe associata(ad es. la lista del bere) *******************
-
 - controlli stapanti******************
-
 - gestione del resto******************
-
 - variazioni con modifica di prezzo**********
-
-- REFACTOR:Gestione funzionalità per utente/sagra: creare una struttura che permette di implementare una nuova funzionalità e che possa essere associata ad un utente in modo semplice. Questo task è un task di refactor/rework sulla struttura del codice invece che una nuova feature. *****SVILUPPO FUTURO*******KB*****
-
-- Aggiungere super admin che gestisce cosa puo vedere l'admin. *****SVILUPPO FUTURO*******KB*****
-
-- backup dei dati *****SVILUPPO FUTURO*******KB*****
-
-- log *****SVILUPPO FUTURO*******KB*****
-
 - gestione font *********
-
 - layout riepilogo scontrino *********
-
 - scegliere cosa stampare nel riepilogo ******
+- flag caratteri solo i maiuscolo ********
+- descrizione dell'articolo(cose dentro la grigliata) *********
+- scorporare init.sql da inserimento dati  **************
+- contanti /pos nascosto ********
+- ogni utente aumenta le dimensioni del testo ********
+- menu al posto di lista di bottoni su barra superiore **********
+- utente cucina **********
+- Vorrei che non fosse possibile accedere con lo stesso utente in due dispositivi differenti. se l'utente è già loggato in un dispositivo e si tenta l'accesso con lo stesso utente deve comparire un popup che descrive la situazione. i bottoni devono essere annulla e procedi. cliccando su annulla si blocca il processo di login e cliccando su procedi si disconnette l'utente da dove era connesso in precedenza e si crea una nuova sessione. *****************
 
-- flag caratteri solo i maiuscolo ****
+SVILUPPO FUTURO:
+- REFACTOR:Gestione funzionalità per utente/sagra: creare una struttura che permette di implementare una nuova funzionalità e che possa essere associata ad un utente in modo semplice. Questo task è un task di refactor/rework sulla struttura del codice invece che una nuova feature. *****SVILUPPO FUTURO*******KB*****
+- Aggiungere super admin che gestisce cosa puo vedere l'admin. *****SVILUPPO FUTURO*******KB*****
+- backup dei dati *****SVILUPPO FUTURO*******KB*****
+- log *****SVILUPPO FUTURO*******KB*****
+- aggiungiamo la feature di annullo ordine. Direi che l'operatore può andare nella lista degli ordini fatti e puo cliccare su "annulla ordine" il che fa stampare uno scontrino dedicato in cui sia chiaro che si sta annullando il determinato ordine *****SVILUPPO FUTURO*******KB*****
+- gestione tavoli *****SVILUPPO FUTURO*******KB*****
+- gestione licenza *****SVILUPPO FUTURO*******KB*****
 
-- descrizione dell'articolo(cose dentro la grigliata)
+TODO:
 
 - pacchetto di installazione
-
-- scorporare init.sql da inserimento dati

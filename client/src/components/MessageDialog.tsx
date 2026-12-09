@@ -5,6 +5,7 @@ type MessageDialogProps = {
   title: string;
   message: string;
   onClose: () => void;
+  messageClassName?: string;
 };
 
 type ConfirmationDialogProps = Omit<MessageDialogProps, 'onClose'> & {
@@ -14,7 +15,7 @@ type ConfirmationDialogProps = Omit<MessageDialogProps, 'onClose'> & {
   confirmLabel?: string;
 };
 
-function MessageDialogBase({ variant, title, message, onClose }: MessageDialogProps & { variant: 'info' | 'error' }) {
+function MessageDialogBase({ variant, title, message, onClose, messageClassName = 'text-sm' }: MessageDialogProps & { variant: 'info' | 'error' }) {
   const okButton = useRef<HTMLButtonElement>(null);
   const isError = variant === 'error';
 
@@ -28,7 +29,7 @@ function MessageDialogBase({ variant, title, message, onClose }: MessageDialogPr
         </span>
         <div className="min-w-0 flex-1">
           <h2 id="message-dialog-title" className={`text-lg font-extrabold ${isError ? 'text-red-900' : 'text-slate-900'}`}>{title}</h2>
-          <p id="message-dialog-description" className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-slate-700">{message}</p>
+          <p id="message-dialog-description" className={`mt-2 whitespace-pre-wrap leading-relaxed text-slate-700 ${messageClassName}`}>{message}</p>
         </div>
       </div>
       <div className="mt-6 flex justify-end">

@@ -18,6 +18,8 @@ Il sistema opera interamente in **rete locale (LAN)** per garantire continuità 
 ## 2. Attori e Profili Utente
 L'accesso al sistema avviene tramite selezione rapida del profilo e inserimento di un PIN numerico a 4 cifre.
 
+Ogni utente può avere una sola sessione attiva. Dopo la verifica del PIN, se è già connesso, un popup permette di annullare oppure scollegare la sessione precedente e accedere. La bozza dell'operatore è sincronizzata sul server per utente e sagra e viene ripristinata sulla nuova postazione; prima del cambio si tenta di sincronizzare l'ultima versione. Se la vecchia postazione non conferma la sincronizzazione, la nuova mostra un avviso: potrebbero mancare modifiche non ricevute dal server. Al successivo accesso sulla vecchia scheda, un'eventuale copia locale non sincronizzata può essere scelta esplicitamente al posto della bozza sul server; se risulta già confermata viene riconosciuta e non riproposta. Gli articoli e le variazioni non più disponibili sono segnalati. Il logout chiude la sessione sul server. Dopo il riavvio del server è richiesto un nuovo accesso.
+
 * **Amministratore (Capo Sagra):** Accede a un pannello di configurazione dedicato, senza funzioni di cassa. Gestisce sagre ed edizioni, menu, giacenze, stampanti e utenti; consulta le statistiche e stampa i report.
 * **Operatore Cassa / Cameriere (Palmare):** Raccoglie gli ordini direttamente ai tavoli tramite smartphone o tablet, applica eventuali omaggi o sconti, gestisce l'incasso, monitora lo storico delle proprie comande ed effettua ristampe o aggiunte ai tavoli.
 * **Addetto Reparto (Cucina, Griglia, Bar, Pizzeria):** Riceve le comande smistate per competenza (su stampante termica LAN e/o monitor KDS) e gestisce la preparazione dei piatti e dei coperti.
@@ -27,6 +29,10 @@ L'accesso al sistema avviene tramite selezione rapida del profilo e inserimento 
 ## 3. Requisiti Funzionali per Modulo
 
 Ogni articolo può avere una descrizione facoltativa fino a 500 caratteri, consultabile dall'operatore tramite un pulsante informazioni sul menu. La descrizione non viene stampata ed è inclusa nel CSV e nella copia delle edizioni.
+
+Ogni operatore può regolare la dimensione dei testi dell'interfaccia dal 90% al 130% tramite il menu laterale aperto dal pulsante nella barra superiore; il valore centrale ripristina il 100%. La preferenza è personale e viene ritrovata anche accedendo da un altro dispositivo. Non modifica le stampe. Il menu laterale offre anche cassa, storico, cambio visualizzazione e uscita; per l'amministratore contiene la sola uscita.
+
+Gli utenti cucina accedono a una griglia dedicata, senza cassa: l'admin assegna loro singoli articoli per sagra. Le celle usano il colore della categoria e mostrano le quantità da consegnare, con pulsanti distinti per le variazioni. Il tocco registra una consegna; è possibile annullare la propria ultima consegna. La coda è condivisa in tempo reale tra gli utenti assegnati allo stesso articolo ed è distinta per sagra. La copia della configurazione copia anche le assegnazioni, non le consegne.
 
 L'importazione del listino usa un codice articolo stabile e univoco nella sagra. L'anteprima mostra i dati, le creazioni, gli aggiornamenti, gli errori e le associazioni di categorie/reparti; la conferma applica il file intero o annulla tutte le modifiche. Un articolo modificato dopo l'anteprima richiede una nuova lettura. I vecchi CSV senza codice non sono supportati.
 
@@ -127,8 +133,9 @@ Strumento di controllo gestionale e contabile accessibile dall'amministratore.
   * **Filtro Temporale:** Selezione per singola sagra/edizione e per fascia oraria specifica (es. turno pranzo vs turno cena). I dati di edizioni diverse non vengono aggregati.
   * **Filtro Multi-Operatore:** Possibilità di selezionare tramite checkbox **tutti gli operatori**, un **singolo cameriere** oppure un **gruppo specifico di operatori** (es. solo i camerieri del turno serale). Tutti i KPI, gli sconti e le quantità vendute si aggiornano dinamicamente in base alla selezione.
 * **Stampa Report su Stampante Termica LAN:**
-  * **Stampa "Totali Attuali":** Invio diretto su rotolo termico da 80mm del riepilogo finanziario (Totale Lordo, dettaglio Sconti/Omaggi, Incasso Netto diviso per Contanti/POS), dei coperti e dell'elenco completo delle quantità vendute per singolo articolo, coerente con i filtri attivi a schermo.
-  * **Stampa "Chiusura Turno Operatore/i":** Ticket compatto con i nomi degli operatori selezionati, il numero di ordini gestiti, gli omaggi concessi e il **totale contanti netti** da versare in cassa centrale, completo di riga per la firma di convalida.
+  * **Stampa "Totali Attuali":** riepilogo finanziario, coperti e articoli venduti coerenti con i filtri selezionati; gli articoli sono accorpati o separati per variazione secondo il flag a schermo.
+  * **Stampa "Riepilogo operatori":** ticket con tutti gli operatori selezionati, anche senza ordini, numero ordini, sconti e omaggi, contanti e totale da versare, completo di riga per la firma. È un riepilogo, non una chiusura o registrazione di versamento.
+  * Entrambi i report stampano il nome della sagra e la data e ora della stampa; i filtri selezionati non vengono riportati sul ticket.
 
 ---
 

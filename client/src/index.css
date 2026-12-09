@@ -1,1 +1,22 @@
 @import "tailwindcss";
+
+/* Ingrandisce i testi dell'operatore senza ridimensionare l'interfaccia o le stampe. */
+.operator-text-scale {
+  --text-xs: calc(0.75rem * var(--operator-text-scale));
+  --text-sm: calc(0.875rem * var(--operator-text-scale));
+  --text-base: calc(1rem * var(--operator-text-scale));
+  --text-lg: calc(1.125rem * var(--operator-text-scale));
+  --text-xl: calc(1.25rem * var(--operator-text-scale));
+  --text-2xl: calc(1.5rem * var(--operator-text-scale));
+  --text-3xl: calc(1.875rem * var(--operator-text-scale));
+  font-size: calc(1rem * var(--operator-text-scale));
+}
+
+@keyframes account-menu-enter {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+.account-menu-enter { animation: account-menu-enter 180ms ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .account-menu-enter { animation: none; }
+}

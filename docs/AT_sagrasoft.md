@@ -334,6 +334,14 @@ TOTALE PAGATO: 40,00 EUR
 
 `cash_change_enabled` è una preferenza globale per operatore. Al login il client la riceve insieme al profilo; nel popup di conferma contanti, l'importo ricevuto viene inviato in centesimi solo per validare la transazione. Non viene salvato nell'ordine. Se l'opzione è attiva e il totale è maggiore di zero, `orderService` richiede che l'importo ricevuto copra il totale netto ricalcolato dal server.
 
+Le sessioni sono in memoria sul server e il login consente un solo token per utente; una richiesta con PIN valido riceve 409 se è già attiva una sessione. Solo la conferma esplicita con nuovo controllo del PIN sostituisce il token e notifica la vecchia sessione tramite il namespace autenticato Socket.IO `/session`. `POST /api/auth/logout` revoca il token; `GET /api/auth/session` consente la verifica dopo riconnessione. Il client conserva la sessione per scheda, mantiene le preferenze di visualizzazione sul dispositivo e rileva le schede duplicate.
+
+La bozza operatore è salvata in `order_drafts`, con identificativo, utente e sagra attiva, tramite `GET` e `PUT /api/me/order-draft`. Il client sincronizza le modifiche, segnala gli errori e richiede una sincronizzazione prima di confermare l'ordine. Al cambio postazione il server richiede alla vecchia sessione di bloccare l'interazione e sincronizzare; in caso di mancata conferma segnala alla nuova che la bozza potrebbe non essere aggiornata. La copia locale non sincronizzata, se presente, richiede una scelta esplicita al successivo accesso sulla stessa scheda; il server verifica se l'identificativo è già stato confermato. Operazioni di bozza, conferma e sostituzione della sessione sono serializzate per utente nel processo server. L'ordine salva `client_draft_id` univoco e cancella la bozza nella stessa transazione; un reinvio dello stesso identificativo restituisce l'ordine esistente senza ripetere la stampa. Le modifiche non trasmesse da un dispositivo offline non possono essere ricostruite dal server.
+
+La preferenza `users.font_scale` è espressa in percentuale e ammette 90, 100, 110, 120 e 130. Il login la restituisce; le API autenticate `GET` e `PUT /api/me/font-scale` leggono e modificano esclusivamente l'utente della sessione. Il client applica la scala ai testi dell'interfaccia operatore, mostra immediatamente la scelta e la ripristina in caso di errore di salvataggio; i profili di stampa non ne sono influenzati.
+
+La cucina usa `kitchen_user_products` per assegnare articoli per utente e sagra. `order_items.delivered_quantity` conserva le unità consegnate; `kitchen_deliveries` registra chi ha effettuato o annullato ogni operazione. La coda aggrega le righe non annullate per articolo e variazione e usa blocchi transazionali per evitare decrementi concorrenti sotto zero. Le API cucina richiedono il ruolo KITCHEN e verificano l'assegnazione; gli eventi Socket.IO aggiornano i client dopo ordini, consegne e modifiche alle assegnazioni. L'utente cucina non può inviare ordini o accedere allo storico operatore. Gli ordini di test già presenti risultano inizialmente da consegnare.
+
 ## 4. Specifiche API REST e WebSocket
 
 ### 4.1 Endpoint REST Principali
@@ -361,7 +369,7 @@ TOTALE PAGATO: 40,00 EUR
 | POST / PUT / DELETE | `/api/admin/users[/:id]` | Admin | Crea, modifica (PIN opzionale), disattiva o cancella un utente; gestisce anche `cash_change_enabled` per gli operatori. La cancellazione rimuove anche i relativi ordini di test (`ON DELETE CASCADE`). |
 | GET | `/api/admin/reports/meta` | Admin | Restituisce sagre/edizioni, operatori e stampanti disponibili per i filtri/report. |
 | GET | `/api/admin/reports/summary` | Admin | Calcola KPI, pagamenti, sconti, venduto per articolo/variazione, stock e riepilogo operatori. Query: `?eventId=1&userIds=2,5,8&from=...&to=...`. Esclude ordini annullati; `UNPAID` è separato dagli incassi. |
-| POST | `/api/admin/reports/print` | Admin | Invia alla stampante selezionata i report `TOTALS` o `SHIFT`, usando gli stessi filtri della dashboard. |
+| POST | `/api/admin/reports/print` | Admin | Invia i report `TOTALS` o `SHIFT` applicando i filtri della dashboard senza stamparli. `showVariationDetails` controlla il dettaglio articoli nei totali; il riepilogo operatori include anche gli operatori selezionati senza ordini. |
 | GET | `/api/admin/events` | Admin | Elenca sagre/edizioni e indica quella attiva. |
 | POST | `/api/admin/events` | Admin | Crea un'edizione vuota oppure, con `copyConfiguration: true` e `copyFromEventId`, duplica categorie, articoli, variazioni, reparti, stampanti e profili stampa azzerando le giacenze. |
 | PUT | `/api/admin/events/:id/activate` | Admin | Attiva l'edizione selezionata e disattiva la precedente in una transazione. |

@@ -7,6 +7,7 @@ interface UserRecord { id: number; name: string; role: Role; is_active: boolean;
 interface UserForm { name: string; pinCode: string; role: Role; is_active: boolean; cash_change_enabled: boolean; }
 interface UserCategory { id: number; name: string; is_enabled: boolean; }
 interface UserOrderMode { id: number; name: string; is_active: boolean; is_enabled: boolean; is_default: boolean; }
+interface KitchenProduct { id: number; name: string; category_name: string; is_active: boolean; is_enabled: boolean; }
 const emptyForm: UserForm = { name: '', pinCode: '', role: 'OPERATOR', is_active: true, cash_change_enabled: false };
 const roleLabels: Record<Role, string> = { ADMIN: 'Amministratore', OPERATOR: 'Operatore', KITCHEN: 'Reparto / Cucina' };
 
@@ -20,7 +21,12 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [editorTab, setEditorTab] = useState<'DATA' | 'CATEGORIES' | 'MODES' | 'ACCESS'>('DATA');
+  const [editorTab, setEditorTab] = useState<'DATA' | 'CATEGORIES' | 'MODES' | 'PRODUCTS' | 'ACCESS'>('DATA');
+  const [kitchenProducts, setKitchenProducts] = useState<KitchenProduct[]>([]);
+  const [kitchenLoading, setKitchenLoading] = useState(false);
+  const [kitchenLoaded, setKitchenLoaded] = useState(false);
+  const [kitchenSaving, setKitchenSaving] = useState(false);
+  const [kitchenSearch, setKitchenSearch] = useState('');
   const [categoryLoading, setCategoryLoading] = useState(false);
   const [categoryAccess, setCategoryAccess] = useState<UserCategory[]>([]);
   const [categorySaving, setCategorySaving] = useState(false);
@@ -171,7 +177,35 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
     setForm({ name: user.name, pinCode: '', role: user.role, is_active: user.is_active, cash_change_enabled: user.cash_change_enabled });
     setEditorTab('DATA'); setDeleteConfirmOpen(false); setError(''); setNotice('');
     setCategoryAccess([]); setModeAccess([]); setDefaultModeId(null);
-    if (user.role !== 'ADMIN') { void openCategories(user); void openOrderModes(user); }
+    setKitchenProducts([]); setKitchenSearch(''); setKitchenLoaded(false);
+    if (user.role === 'OPERATOR') { void openCategories(user); void openOrderModes(user); }
+  };
+
+  const openKitchenProducts = async (user: UserRecord) => {
+    if (!eventId) return;
+    setKitchenLoading(true); setKitchenLoaded(false); setError('');
+    try {
+      const response = await fetch(`/api/admin/users/${user.id}/kitchen-products?eventId=${eventId}`, { headers });
+      const data = await response.json();
+      if (response.status === 403) onAuthExpired();
+      if (!response.ok) throw new Error(data.error || 'Impossibile caricare gli articoli.');
+      setKitchenProducts(data.products);
+      setKitchenLoaded(true);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Errore di connessione.'); }
+    finally { setKitchenLoading(false); }
+  };
+
+  const saveKitchenProducts = async () => {
+    if (!editingUser || !eventId) return;
+    setKitchenSaving(true); setError('');
+    try {
+      const response = await fetch(`/api/admin/users/${editingUser.id}/kitchen-products?eventId=${eventId}`, { method:'PUT', headers:{ ...headers, 'Content-Type':'application/json' }, body:JSON.stringify({ productIds:kitchenProducts.filter((product) => product.is_enabled).map((product) => product.id) }) });
+      const data = await response.json();
+      if (response.status === 403) onAuthExpired();
+      if (!response.ok) throw new Error(data.error || 'Salvataggio articoli non riuscito.');
+      setNotice(`Articoli aggiornati per ${editingUser.name} · ${eventName}.`);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Errore di connessione.'); }
+    finally { setKitchenSaving(false); }
   };
 
   const userFields = (editing: boolean) => <>
@@ -220,26 +254,33 @@ export function AdminUsersView({ token, currentUserId, eventId, eventName, onAut
           </div>
         )}
       </section>
-      {editingId && editingUser && <AdminEditDialog title={`Modifica utente · ${editingUser.name}`} saving={saving || categorySaving || modeSaving || statusSaving || deleting} onClose={reset} onSubmit={(event) => {
+      {editingId && editingUser && <AdminEditDialog title={`Modifica utente · ${editingUser.name}`} saving={saving || categorySaving || modeSaving || kitchenSaving || statusSaving || deleting} onClose={reset} onSubmit={(event) => {
         event.preventDefault();
         if (editorTab === 'DATA') void save(event);
         else if (editorTab === 'CATEGORIES') void saveCategories();
         else if (editorTab === 'MODES') void saveOrderModes();
-      }} saveLabel={editorTab === 'DATA' ? 'Salva dati' : editorTab === 'CATEGORIES' ? 'Salva categorie' : 'Salva modalità'} showSaveButton={editorTab !== 'ACCESS'} saveDisabled={editorTab === 'CATEGORIES' ? !eventId || categoryLoading : editorTab === 'MODES' ? !eventId || modeLoading || modeAccess.filter((mode) => mode.is_active && mode.is_enabled).length === 0 || defaultModeId === null : false} maxWidthClass="max-w-3xl">
+        else if (editorTab === 'PRODUCTS') void saveKitchenProducts();
+      }} saveLabel={editorTab === 'DATA' ? 'Salva dati' : editorTab === 'CATEGORIES' ? 'Salva categorie' : editorTab === 'PRODUCTS' ? 'Salva articoli' : 'Salva modalità'} showSaveButton={editorTab !== 'ACCESS'} saveDisabled={editorTab === 'PRODUCTS' ? !eventId || kitchenLoading || !kitchenLoaded : editorTab === 'CATEGORIES' ? !eventId || categoryLoading : editorTab === 'MODES' ? !eventId || modeLoading || modeAccess.filter((mode) => mode.is_active && mode.is_enabled).length === 0 || defaultModeId === null : false} maxWidthClass="max-w-3xl">
         <nav className="flex gap-2 overflow-x-auto border-b border-slate-200" role="tablist" aria-label="Schede utente">
           {(editingUser.role === 'ADMIN'
             ? [['DATA', 'Dati'], ['ACCESS', 'Accesso']] as const
+            : editingUser.role === 'KITCHEN' ? [['DATA', 'Dati'], ['PRODUCTS', 'Articoli'], ['ACCESS', 'Attiva / disattiva']] as const
             : [['DATA', 'Dati'], ['CATEGORIES', 'Categorie'], ['MODES', 'Modalità'], ['ACCESS', 'Attiva / disattiva']] as const
           ).map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={editorTab === key} onClick={() => {
             setEditorTab(key); setError(''); setNotice('');
             if (key === 'CATEGORIES') void openCategories(editingUser);
             if (key === 'MODES') void openOrderModes(editingUser);
+            if (key === 'PRODUCTS') void openKitchenProducts(editingUser);
           }} className={`shrink-0 border-b-2 px-3 py-2.5 text-sm font-bold ${editorTab === key ? 'border-blue-700 text-blue-800' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>{label}</button>)}
         </nav>
         {notice && <p role="status" className="rounded-lg bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">{notice}</p>}
         {error && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">{error}</p>}
 
         {editorTab === 'DATA' && <section className="space-y-3"><h3 className="font-bold">Dati utente e PIN</h3>{userFields(true)}</section>}
+
+        {editorTab === 'PRODUCTS' && <section className="space-y-3"><div><h3 className="font-bold">Articoli assegnati alla cucina</h3><p className="text-sm text-slate-500">Edizione: {eventName}. La coda è condivisa con gli altri utenti assegnati agli stessi articoli.</p></div>
+          {!eventId ? <p>Seleziona prima una sagra dalla sezione Sagre.</p> : kitchenLoading ? <p>Caricamento articoli…</p> : <><input aria-label="Cerca articolo" placeholder="Cerca articolo o categoria" value={kitchenSearch} onChange={(e) => setKitchenSearch(e.target.value)} className="w-full rounded-lg border border-slate-300 p-2.5"/><div className="max-h-[45vh] space-y-1 overflow-y-auto rounded-xl border border-slate-200 p-3">{kitchenProducts.filter((product) => `${product.name} ${product.category_name}`.toLocaleLowerCase('it').includes(kitchenSearch.toLocaleLowerCase('it'))).map((product) => <label key={product.id} className="flex items-center gap-3 rounded-lg p-2 hover:bg-slate-50"><input type="checkbox" checked={product.is_enabled} onChange={(e) => { const checked = e.target.checked; setKitchenProducts((items) => items.map((item) => item.id === product.id ? { ...item, is_enabled:checked } : item)); }} className="h-5 w-5"/><span>{product.name} · {product.category_name}{!product.is_active ? ' · nascosto' : ''}</span></label>)}</div></>}
+        </section>}
 
         {editorTab === 'CATEGORIES' && <section className="space-y-4">
           <div><h3 className="font-bold">Categorie abilitate</h3><p className="mt-1 text-sm text-slate-500">Edizione: {eventName}. Se tutte le categorie sono selezionate, saranno incluse anche quelle aggiunte in seguito.</p></div>

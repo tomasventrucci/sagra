@@ -2,6 +2,43 @@
 
 Tutte le modifiche rilevanti, le scelte architetturali e i moduli implementati nel progetto sono documentati in questo file.
 
+## - 2026-12-09 (Trasferimento bozza tra postazioni)
+* Bozza sincronizzata sul server per utente e sagra e ripristinata nella nuova sessione; segnalazione se la vecchia postazione non conferma l'ultima sincronizzazione.
+* Conferma ordine idempotente per identificativo bozza e rimozione della bozza nella transazione di creazione, con serializzazione del cambio sessione e delle operazioni dello stesso utente.
+
+## - 2026-12-09 (Sessione unica per utente)
+* Login con conferma per sostituire una sessione esistente, revoca e notifica della postazione precedente, logout server e sessione separata per scheda. Le bozze non inviate sono conservate localmente per il successivo accesso dello stesso utente.
+
+## - 2026-12-09 (Report statistici stampati)
+* Report con nome sagra, data e ora di stampa e importi allineati; il dettaglio articoli segue il flag variazioni e i filtri non vengono stampati.
+* Rinominata la chiusura turno in riepilogo operatori, includendo anche gli operatori senza ordini e la dicitura sconti e omaggi.
+
+## - 2026-12-09 (Filtro operatori nella stampa totali)
+* Corretta la stampa dei totali attuali affinché rispetti gli operatori selezionati nelle statistiche, anche quando non è selezionato nessun operatore.
+
+## - 2026-12-09 (Tab categorie cucina)
+* Aggiunta una terza visualizzazione cucina con selezione delle categorie tramite tab, mantenendo la griglia completa e i gruppi per categoria.
+
+## - 2026-12-09 (Visualizzazione cucina)
+* Dal menu laterale l'utente cucina può passare dalla griglia completa agli articoli raggruppati per categoria; la scelta è memorizzata sul dispositivo.
+
+## - 2026-12-09 (Articoli di prova cucina)
+* Aggiunti 30 articoli di prova ripartiti tra cucina, contorni e griglia, con assegnazione alla postazione Monitor Cucina.
+
+## - 2026-12-09 (Coda cucina)
+* Schermata cucina con articoli assegnati per utente e sagra, colori categoria e pulsanti separati per variazione. La coda è condivisa e aggiornata in tempo reale; ogni utente può annullare la propria ultima consegna.
+* Persistenza delle consegne sulle righe ordine, controlli per i tocchi concorrenti e separazione delle autorizzazioni dalla cassa; le assegnazioni sono incluse nella copia configurazione.
+
+## - 2026-12-09 (Menu laterale)
+* Introdotto un menu laterale comune, aperto dal pulsante nella barra superiore: per l'operatore contiene navigazione, dimensione del testo, visualizzazione e uscita; per l'admin contiene l'uscita.
+
+## - 2026-12-09 (Dimensione testi operatore)
+* Controlli per regolare i testi dal 90% al 130% e ripristinare il 100%; la preferenza personale è salvata nel database e non influenza le stampe.
+
+## - 2026-12-09 (Pagamento e ricerca listino)
+* La scelta del pagamento è richiudibile e mostra sempre il metodo selezionato; contanti è il valore iniziale per i nuovi ordini.
+* Spostata la ricerca articoli prima dei pulsanti di importazione ed esportazione CSV nel listino.
+
 ## - 2026-12-09 (Script di inizializzazione e dati di prova)
 * Separati struttura e dati di esempio in `server/src/db/init.sql` e `server/src/db/insert-test.sql`. I dati di prova includono le fixture per statistiche e storico; rimossi gli script di aggiornamento separati.
 * Durante la fase di test lo schema viene modificato direttamente in `init.sql`, senza migrazioni o retrocompatibilità con dati e strutture precedenti.

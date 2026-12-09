@@ -395,9 +395,9 @@ export function AdminProductsView({ token, eventId, eventName, onAuthExpired }: 
         <div className="p-4 flex flex-col sm:flex-row gap-3 sm:items-center sm:justify-between border-b border-slate-100">
           <h3 className="font-bold text-lg">Listino ({shownProducts.length})</h3>
           <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center">
+            <label className="relative"><Search size={18} className="absolute left-3 top-3 text-slate-400"/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Cerca articolo" className="rounded-lg border border-slate-300 py-2.5 pl-9 pr-3 text-base"/></label>
             <button type="button" onClick={exportPriceList} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold">Esporta CSV</button>
             <label className="inline-flex min-h-[42px] cursor-pointer items-center justify-center whitespace-nowrap rounded-lg bg-blue-700 px-3 py-2 text-center text-sm font-semibold text-white">Importa CSV<input type="file" accept=".csv,text/csv" className="hidden" disabled={saving} onChange={(e) => { void importPriceList(e.target.files?.[0]); e.currentTarget.value = ''; }}/></label>
-            <label className="relative"><Search size={18} className="absolute left-3 top-3 text-slate-400"/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Cerca articolo" className="rounded-lg border border-slate-300 py-2.5 pl-9 pr-3 text-base"/></label>
             <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={showHidden} onChange={(e) => setShowHidden(e.target.checked)} className="h-5 w-5"/> Mostra nascosti</label>
           </div>
         </div>

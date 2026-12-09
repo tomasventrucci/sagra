@@ -4,8 +4,10 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 export type UserRole = 'ADMIN' | 'OPERATOR' | 'KITCHEN';
 export type DiscountType = 'NONE' | 'FREE_DRINKS' | 'FREE_ALL' | 'PERCENTAGE';
 export type DisplayMode = 'PC' | 'MOBILE';
+export type KitchenDisplayMode = 'ALL' | 'CATEGORIES' | 'TABS';
 
 const initialDisplayMode = (): DisplayMode => typeof window !== 'undefined' && window.matchMedia('(max-width: 900px)').matches ? 'MOBILE' : 'PC';
+const newDraftId = () => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 
 export interface Product {
   id: number;
@@ -48,6 +50,14 @@ interface OrderState {
   sessionToken: string;
   menuEventId: number | null;
   displayMode: DisplayMode;
+  kitchenDisplayMode: KitchenDisplayMode;
+  fontScale: number;
+  sessionNotice: string;
+  draftId: string;
+  draftSyncStatus: 'saved' | 'saving' | 'error' | 'completed';
+  draftTransferWarning: boolean;
+  takeoverPending: boolean;
+  orderSubmitting: boolean;
   orderModes: OrderMode[];
   selectedOrderModeId: number | null;
   tableNumber: string;
@@ -60,8 +70,16 @@ interface OrderState {
   paymentMethod: 'CASH' | 'POS';
   items: CartItem[];
 
-  loginUser: (id: number, name: string, role: UserRole, token: string, cashChangeEnabled: boolean) => void;
+  loginUser: (id: number, name: string, role: UserRole, token: string, cashChangeEnabled: boolean, fontScale: number, draftTransferWarning?: boolean) => void;
   logoutUser: () => void;
+  invalidateSession: (message: string, preserveDraft?: boolean) => void;
+  clearSessionNotice: () => void;
+  setDraftSyncStatus: (status: 'saved' | 'saving' | 'error' | 'completed') => void;
+  setTakeoverPending: (pending: boolean) => void;
+  setOrderSubmitting: (submitting: boolean) => void;
+  restoreSharedDraft: (draftId: string, eventId: number, data: Partial<OrderState>) => void;
+  clearDraftTransferWarning: () => void;
+  setFontScale: (fontScale: number) => void;
 
   setTableInfo: (tableNumber: string, customerName: string, covers: number) => void;
   setOrderModes: (modes: OrderMode[]) => void;
@@ -78,6 +96,7 @@ interface OrderState {
   syncProducts: (products: Product[]) => void;
   setMenuEventId: (eventId: number) => void;
   setDisplayMode: (mode: DisplayMode) => void;
+  setKitchenDisplayMode: (mode: KitchenDisplayMode) => void;
 }
 
 export const useOrderStore = create<OrderState>()(
@@ -102,8 +121,16 @@ export const useOrderStore = create<OrderState>()(
       sessionToken: '',
       menuEventId: null,
       displayMode: initialDisplayMode(),
+      kitchenDisplayMode: 'ALL',
+      fontScale: 100,
+      sessionNotice: '',
+      draftId: newDraftId(),
+      draftSyncStatus: 'saved',
+      draftTransferWarning: false,
+      takeoverPending: false,
+      orderSubmitting: false,
 
-      loginUser: (userId, operatorName, userRole, sessionToken, cashChangeEnabled) =>
+      loginUser: (userId, operatorName, userRole, sessionToken, cashChangeEnabled, fontScale, draftTransferWarning = false) => {
         set({
           isAuthenticated: true,
           userId,
@@ -111,9 +138,21 @@ export const useOrderStore = create<OrderState>()(
           userRole,
           cashChangeEnabled,
           sessionToken,
-        }),
+          fontScale,
+          sessionNotice: '',
+          draftTransferWarning,
+          takeoverPending: false,
+          orderSubmitting: false,
+        });
+      },
 
-      logoutUser: () =>
+      logoutUser: async () => {
+        const token = get().sessionToken;
+        if (!token && !get().isAuthenticated) return;
+        if (token) {
+          try { await fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(3000) }); } catch { /* Se il server non risponde, l'uscita locale resta possibile. */ }
+        }
+        if (get().sessionToken !== token) return;
         set({
           isAuthenticated: false,
           userId: 0,
@@ -121,6 +160,13 @@ export const useOrderStore = create<OrderState>()(
           userRole: 'OPERATOR',
           cashChangeEnabled: false,
           sessionToken: '',
+          sessionNotice: '',
+          draftId: newDraftId(),
+          draftSyncStatus: 'saved',
+          draftTransferWarning: false,
+          takeoverPending: false,
+          orderSubmitting: false,
+          fontScale: 100,
           tableNumber: '',
           customerName: '',
           covers: 0,
@@ -130,9 +176,44 @@ export const useOrderStore = create<OrderState>()(
           discountType: 'NONE',
           discountPercentage: 0,
           discountReason: '',
+          paymentMethod: 'CASH',
           items: [],
-        }),
+        });
+      },
 
+      invalidateSession: (message, preserveDraft = true) => {
+        const state = get();
+        const hasDraft = preserveDraft && (state.items.length > 0 || Boolean(state.tableNumber || state.customerName || state.pickupCode));
+        let draftSaved = false;
+        if (state.userId && hasDraft) {
+          try {
+            sessionStorage.setItem(`sagrasoft-draft-${state.userId}`, JSON.stringify({
+              tableNumber: state.tableNumber, customerName: state.customerName, covers: state.covers, pickupCode: state.pickupCode,
+              selectedOrderModeId: state.selectedOrderModeId, menuEventId: state.menuEventId, draftId: state.draftId, items: state.items,
+              discountType: state.discountType, discountPercentage: state.discountPercentage, discountReason: state.discountReason, paymentMethod: state.paymentMethod,
+            }));
+            draftSaved = true;
+          } catch { /* La notifica non deve impedire la disconnessione. */ }
+        }
+        set({ isAuthenticated: false, userId: 0, operatorName: '', userRole: 'OPERATOR', cashChangeEnabled: false,
+          sessionToken: '', fontScale: 100, draftId: newDraftId(), takeoverPending: false, orderSubmitting: false, draftTransferWarning: false, sessionNotice: message + (draftSaved ? ' Una copia locale della bozza è conservata su questa scheda; il nuovo dispositivo riceverà la versione sincronizzata sul server.' : hasDraft ? ' Non è stato possibile conservare una copia locale della bozza su questo dispositivo.' : ''),
+          tableNumber: '', customerName: '', covers: 0, pickupCode: '', orderModes: [], selectedOrderModeId: null,
+          menuEventId: null, discountType: 'NONE', discountPercentage: 0, discountReason: '', paymentMethod: 'CASH', items: [] });
+      },
+      clearSessionNotice: () => set({ sessionNotice: '' }),
+      setDraftSyncStatus: (draftSyncStatus) => set({ draftSyncStatus }),
+      setTakeoverPending: (takeoverPending) => set({ takeoverPending }),
+      setOrderSubmitting: (orderSubmitting) => set({ orderSubmitting }),
+      clearDraftTransferWarning: () => set({ draftTransferWarning: false }),
+      restoreSharedDraft: (draftId, menuEventId, data) => set({
+        draftId, menuEventId, tableNumber: data.tableNumber ?? '', customerName: data.customerName ?? '', covers: data.covers ?? 0,
+        pickupCode: data.pickupCode ?? '', selectedOrderModeId: data.selectedOrderModeId ?? null,
+        discountType: data.discountType ?? 'NONE', discountPercentage: data.discountPercentage ?? 0, discountReason: data.discountReason ?? '',
+        paymentMethod: data.paymentMethod ?? 'CASH', items: Array.isArray(data.items) ? data.items : [],
+      }),
+
+
+      setFontScale: (fontScale) => set({ fontScale }),
 
       setTableInfo: (tableNumber, customerName, covers) =>
         set({ tableNumber, customerName, covers: Math.max(0, Math.trunc(covers)) }),
@@ -216,6 +297,7 @@ export const useOrderStore = create<OrderState>()(
 
       clearOrder: () =>
         set({
+          draftId: newDraftId(),
           tableNumber: '',
           customerName: '',
           covers: 0,
@@ -223,25 +305,30 @@ export const useOrderStore = create<OrderState>()(
           discountType: 'NONE',
           discountPercentage: 0,
           discountReason: '',
+          paymentMethod: 'CASH',
           items: [],
         }),
 
       syncProducts: (products) =>
-        set((state) => ({
-          items: state.items.filter((item) => products.some((product) => product.id === item.product.id)).map((item) => {
+        set((state) => {
+          const items: CartItem[] = [];
+          state.items.forEach((item) => {
             const latest = products.find((product) => product.id === item.product.id);
-            if (!latest) return item;
-            const matchedVariation = item.variationName ? latest.variations.find((variation) => variation.name === item.variationName) : undefined;
-            return {
-              ...item,
-              variationId: item.variationId ?? matchedVariation?.id ?? null,
-              product: latest,
-            };
-          }),
-        })),
+            if (!latest) return;
+            const matchedVariation = item.variationId !== null
+              ? latest.variations.find((variation) => variation.id === item.variationId)
+              : item.variationName ? latest.variations.find((variation) => variation.name === item.variationName) : undefined;
+            const variationId = matchedVariation?.id ?? null;
+            const existing = items.find((entry) => entry.product.id === latest.id && entry.variationId === variationId);
+            if (existing) existing.quantity += item.quantity;
+            else items.push({ ...item, product: latest, variationId, variationName: matchedVariation?.name ?? '' });
+          });
+          return { items };
+        }),
 
       setMenuEventId: (menuEventId) => set({ menuEventId }),
       setDisplayMode: (displayMode) => set({ displayMode }),
+      setKitchenDisplayMode: (kitchenDisplayMode) => set({ kitchenDisplayMode }),
 
       getTotals: () => {
         const { items, discountType, discountPercentage } = get();
@@ -270,19 +357,29 @@ export const useOrderStore = create<OrderState>()(
       name: 'sagrasoft-cart',
       storage: createJSONStorage(() => ({
         getItem: (name) => {
-          const current = localStorage.getItem(name);
+          const current = sessionStorage.getItem(name);
           if (current !== null) return current;
-          // Legge la vecchia chiave una volta per conservare sessione e carrello.
-          const previousName = ['sagra', 'pos', 'cart'].join('-');
-          const previous = localStorage.getItem(previousName);
-          if (previous !== null) {
-            localStorage.setItem(name, previous);
-            localStorage.removeItem(previousName);
+          const preferences = localStorage.getItem('sagrasoft-view-preferences');
+          if (localStorage.getItem('sagrasoft-session-storage-migrated') === '1') {
+            return preferences ? JSON.stringify({ state: JSON.parse(preferences), version: 0 }) : null;
           }
-          return previous;
+          const previous = localStorage.getItem(name) ?? localStorage.getItem(['sagra', 'pos', 'cart'].join('-'));
+          if (!previous) return null;
+          try {
+            const parsed = JSON.parse(previous);
+            const state = parsed.state ?? {};
+            if (state.userId && (state.items?.length || state.tableNumber || state.customerName || state.pickupCode)) {
+              sessionStorage.setItem(`sagrasoft-draft-${state.userId}`, JSON.stringify({ tableNumber: state.tableNumber, customerName: state.customerName, covers: state.covers, pickupCode: state.pickupCode, selectedOrderModeId: state.selectedOrderModeId, menuEventId: state.menuEventId, items: state.items, discountType: state.discountType, discountPercentage: state.discountPercentage, discountReason: state.discountReason, paymentMethod: state.paymentMethod }));
+            }
+            localStorage.setItem('sagrasoft-session-storage-migrated', '1');
+            return JSON.stringify({ state: { displayMode: state.displayMode, kitchenDisplayMode: state.kitchenDisplayMode }, version: parsed.version });
+          } catch { return null; }
         },
-        setItem: (name, value) => localStorage.setItem(name, value),
-        removeItem: (name) => localStorage.removeItem(name),
+        setItem: (name, value) => {
+          sessionStorage.setItem(name, value);
+          try { const state = JSON.parse(value).state; localStorage.setItem('sagrasoft-view-preferences', JSON.stringify({ displayMode: state.displayMode, kitchenDisplayMode: state.kitchenDisplayMode })); } catch { /* Le preferenze sono facoltative. */ }
+        },
+        removeItem: (name) => sessionStorage.removeItem(name),
       })),
       merge: (persistedState, currentState) => {
         const persisted = persistedState as Partial<OrderState> | undefined;
@@ -290,6 +387,10 @@ export const useOrderStore = create<OrderState>()(
         return {
           ...currentState,
           ...persisted,
+          orderSubmitting: false,
+          takeoverPending: false,
+          draftId: typeof persisted?.draftId === 'string' && /^[a-f0-9]{32}$/.test(persisted.draftId) ? persisted.draftId : currentState.draftId,
+          paymentMethod: hasSavedOrder ? (persisted?.paymentMethod ?? 'CASH') : 'CASH',
           covers: hasSavedOrder ? (persisted?.covers ?? 0) : currentState.covers,
           items: (persisted?.items ?? []).map((item) => ({
             ...item,

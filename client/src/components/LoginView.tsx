@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Lock, User, Delete, ShieldCheck, Monitor, TabletSmartphone } from 'lucide-react';
 import { useOrderStore, type UserRole } from '../store/useOrderStore';
+import { ConfirmationDialog } from './MessageDialog';
 
 interface UserProfile {
   id: number;
@@ -14,6 +15,7 @@ export function LoginView() {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [conflict, setConflict] = useState<{ userId: number; pin: string } | null>(null);
 
   const loginUser = useOrderStore((s) => s.loginUser);
   const displayMode = useOrderStore((s) => s.displayMode);
@@ -32,6 +34,22 @@ export function LoginView() {
       .catch((err) => setError(`Errore database: ${err.message}`));
   }, []);
 
+  const attemptLogin = async (userId: number, attemptedPin: string, replaceSession = false) => {
+    setLoading(true);
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, pin: attemptedPin, replaceSession }),
+      });
+      const data = await res.json();
+      if (res.status === 409 && data.code === 'SESSION_ACTIVE') { setConflict({ userId, pin: attemptedPin }); return; }
+      if (!res.ok) { setError(data.error || 'PIN non valido'); setPin(''); return; }
+      setConflict(null);
+      loginUser(data.user.id, data.user.name, data.user.role, data.token, data.user.cash_change_enabled === true, data.user.font_scale ?? 100, data.draftSyncWarning === true);
+    } catch { setError('Errore di connessione al server.'); setPin(''); }
+    finally { setLoading(false); }
+  };
+
   const handleDigit = async (digit: string) => {
     if (!selectedUser || loading || pin.length >= 4) return;
     setError('');
@@ -40,26 +58,7 @@ export function LoginView() {
 
     // Invio automatico al raggiungimento della 4ª cifra
     if (nextPin.length === 4) {
-      setLoading(true);
-      try {
-        const res = await fetch('/api/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userId: selectedUser.id, pin: nextPin }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          setError(data.error || 'PIN non valido');
-          setPin('');
-        } else {
-          loginUser(data.user.id, data.user.name, data.user.role, data.token, data.user.cash_change_enabled === true);
-        }
-      } catch {
-        setError('Errore di connessione al server.');
-        setPin('');
-      } finally {
-        setLoading(false);
-      }
+      await attemptLogin(selectedUser.id, nextPin);
     }
   };
 
@@ -70,6 +69,7 @@ export function LoginView() {
 
   return (
     <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4">
+      {conflict && <ConfirmationDialog title="Utente già connesso" message="Questo utente è già connesso. Vuoi scollegare la sessione precedente e accedere qui?" cancelLabel="Annulla" confirmLabel="Procedi" onCancel={() => { if (!loading) { setConflict(null); setPin(''); } }} onConfirm={() => { if (!loading) void attemptLogin(conflict.userId, conflict.pin, true); }}/>}
       <div className="bg-white rounded-2xl shadow-2xl max-w-4xl w-full grid grid-cols-1 md:grid-cols-12 overflow-hidden">
         <div className="md:col-span-12 p-4 pb-0">
           <p className="mb-2 text-sm font-bold text-slate-600">Scegli la visualizzazione di questo dispositivo</p>

@@ -9,6 +9,7 @@ export interface OrderItemInput {
 
 export interface CreateOrderInput {
   userId: number;
+  draftId: string;
   orderModeId: number;
   tableNumber: string | null;
   customerName: string | null;
@@ -32,6 +33,15 @@ export async function createOrderTransaction(input: CreateOrderInput, io: any) {
     const eventRes = await client.query('SELECT id FROM events WHERE is_active = TRUE LIMIT 1');
     if (eventRes.rowCount === 0) throw new Error('Nessuna serata attiva configurata.');
     const eventId = eventRes.rows[0].id;
+
+    if (typeof input.draftId !== 'string' || !/^[a-f0-9]{32}$/.test(input.draftId)) throw new Error('Identificativo bozza non valido.');
+    const existing = await client.query('SELECT id,user_id,event_id,daily_number,gross_total,discount_amount,net_total FROM orders WHERE client_draft_id=$1', [input.draftId]);
+    if (existing.rowCount) {
+      const order = existing.rows[0];
+      if (Number(order.user_id) !== input.userId || Number(order.event_id) !== Number(eventId)) throw new Error('Bozza non valida per questo utente o sagra.');
+      await client.query('ROLLBACK');
+      return { orderId: order.id, dailyNumber: order.daily_number, grossTotal: Number(order.gross_total), discountAmount: Number(order.discount_amount), netTotal: Number(order.net_total), alreadyConfirmed: true };
+    }
 
     if (!Number.isInteger(input.orderModeId) || input.orderModeId <= 0) throw new Error('Seleziona una modalità d’ordine.');
     const modeResult = await client.query(`SELECT m.* FROM order_modes m
@@ -160,6 +170,7 @@ export async function createOrderTransaction(input: CreateOrderInput, io: any) {
       ]
     );
     const orderId = orderRes.rows[0].id;
+    await client.query('UPDATE orders SET client_draft_id=$1 WHERE id=$2', [input.draftId,orderId]);
     const timeStr = new Date(orderRes.rows[0].created_at).toLocaleTimeString('it-IT', {
       hour: '2-digit',
       minute: '2-digit',
@@ -294,11 +305,13 @@ export async function createOrderTransaction(input: CreateOrderInput, io: any) {
       jobsToPrint.push({ jobId: receiptJob.rows[0].id, printerId: Number(orderMode.receipt_printer_id), config: receiptConfig, buffer: receiptBuffer });
     }
 
+    await client.query('DELETE FROM order_drafts WHERE user_id=$1 AND draft_id=$2', [input.userId,input.draftId]);
     await client.query('COMMIT');
 
     // 9. Aggiornamento Real-Time via Socket.io
     if (updatedStocks.length > 0) io.emit('stock:updated', updatedStocks);
     io.emit('order:created', { orderId, dailyNumber, tableNumber });
+    io.emit('kitchen:updated', { eventId });
 
     // 10. Invio asincrono tramite il driver associato a marca e modello
     const printerQueues = new Map<number, Promise<void>>();

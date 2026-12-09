@@ -8,6 +8,9 @@ BEGIN;
 -- Pulizia preventiva (utile in fase di sviluppo/test)
 DROP VIEW IF EXISTS v_order_financial_summary CASCADE;
 DROP TABLE IF EXISTS print_jobs CASCADE;
+DROP TABLE IF EXISTS kitchen_deliveries CASCADE;
+DROP TABLE IF EXISTS kitchen_user_products CASCADE;
+DROP TABLE IF EXISTS order_drafts CASCADE;
 DROP TABLE IF EXISTS order_items CASCADE;
 DROP TABLE IF EXISTS orders CASCADE;
 DROP TABLE IF EXISTS product_variations CASCADE;
@@ -73,7 +76,16 @@ CREATE TABLE users (
     role VARCHAR(20) NOT NULL CHECK (role IN ('ADMIN', 'OPERATOR', 'KITCHEN')),
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     cash_change_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    font_scale SMALLINT NOT NULL DEFAULT 100 CHECK (font_scale IN (90, 100, 110, 120, 130)),
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE order_drafts (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    draft_id VARCHAR(32) NOT NULL,
+    data JSONB NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
 );
 
 -- Modalità operative per edizione; le regole dei campi cambiano per ciascun flusso.
@@ -197,6 +209,14 @@ CREATE TABLE products (
 
 CREATE UNIQUE INDEX uq_products_event_code ON products(event_id, upper(btrim(code)));
 
+CREATE TABLE kitchen_user_products (
+    event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    product_id INTEGER NOT NULL,
+    PRIMARY KEY (event_id, user_id, product_id),
+    FOREIGN KEY (event_id, product_id) REFERENCES products(event_id, id) ON DELETE CASCADE
+);
+
 CREATE OR REPLACE FUNCTION assign_product_code() RETURNS trigger AS $$
 DECLARE next_code INTEGER;
 BEGIN
@@ -231,6 +251,7 @@ CREATE TABLE orders (
     id SERIAL PRIMARY KEY,
     event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE RESTRICT,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client_draft_id VARCHAR(32) UNIQUE,
     order_mode_id INTEGER NOT NULL,
     order_mode_name VARCHAR(50) NOT NULL,
     pickup_code VARCHAR(12) CHECK (pickup_code IS NULL OR pickup_code ~ '^[0-9]{1,12}$'),
@@ -269,6 +290,7 @@ CREATE TABLE order_items (
     product_name VARCHAR(100) NOT NULL,
     unit_price NUMERIC(10, 2) NOT NULL CHECK (unit_price >= 0),
     quantity INTEGER NOT NULL CHECK (quantity >= 1),
+    delivered_quantity INTEGER NOT NULL DEFAULT 0 CHECK (delivered_quantity >= 0 AND delivered_quantity <= quantity),
     is_beverage BOOLEAN NOT NULL DEFAULT FALSE,
     variation_id INTEGER REFERENCES product_variations(id) ON DELETE RESTRICT,
     variation_name VARCHAR(150) NOT NULL DEFAULT '',
@@ -277,6 +299,14 @@ CREATE TABLE order_items (
     CONSTRAINT fk_order_items_order_event FOREIGN KEY (event_id, order_id) REFERENCES orders(event_id, id) ON DELETE CASCADE,
     CONSTRAINT fk_order_items_product_event FOREIGN KEY (event_id, product_id) REFERENCES products(event_id, id) ON DELETE RESTRICT,
     CONSTRAINT fk_order_items_department_event FOREIGN KEY (event_id, department_id) REFERENCES departments(event_id, id) ON DELETE RESTRICT
+);
+
+CREATE TABLE kitchen_deliveries (
+    id BIGSERIAL PRIMARY KEY,
+    order_item_id INTEGER NOT NULL REFERENCES order_items(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    undone_at TIMESTAMP WITH TIME ZONE
 );
 
 -- 1.10 Coda e Log di Stampa (per Ristampe e Audit)

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Trash2, Percent, ChevronDown, X } from 'lucide-react';
+import { Trash2, Percent, ChevronDown, CreditCard, X } from 'lucide-react';
 import { useOrderStore, type DiscountType } from '../store/useOrderStore';
 import { ConfirmationDialog } from './MessageDialog';
+import { flushDraft } from '../draftSync';
 
 
 interface Props {
@@ -33,6 +34,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
   const [cashChangeOpen, setCashChangeOpen] = useState(false);
   const [cashReceivedInput, setCashReceivedInput] = useState('');
   const [discountOpen, setDiscountOpen] = useState(false);
+  const [paymentOpen, setPaymentOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<{ productId: number; variationId: number | null; variationName: string } | null>(null);
   const [variationApplyChoice, setVariationApplyChoice] = useState<{ productId: number; productName: string; fromId: number | null; toId: number | null; toName: string; quantity: number } | null>(null);
   const store = useOrderStore();
@@ -106,12 +108,15 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
   const submitOrder = async (receivedCents?: number) => {
     if (!selectedMode) return;
     setLoading(true);
+    store.setOrderSubmitting(true);
     try {
+      if (!await flushDraft()) throw new Error(useOrderStore.getState().draftSyncStatus === 'completed' ? 'Questa bozza è già stata confermata. Controlla lo storico prima di procedere.' : 'Impossibile sincronizzare la bozza. Controlla la connessione prima di confermare.');
       const res = await fetch('/api/orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${store.sessionToken}` },
         body: JSON.stringify({
           userId: store.userId,
+          draftId: store.draftId,
           orderModeId: selectedMode.id,
           tableNumber: selectedMode.requires_table ? store.tableNumber.trim() : null,
           customerName: selectedMode.requires_customer ? store.customerName.trim() : null,
@@ -133,6 +138,8 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Errore invio ordine');
 
+      if (useOrderStore.getState().sessionToken !== store.sessionToken) return;
+
       store.clearOrder();
       onClose?.();
       onOrderSuccess(`Ordine #${data.dailyNumber} inviato in stampa!`);
@@ -140,6 +147,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
       onOrderError(err.message);
     } finally {
       setLoading(false);
+      if (useOrderStore.getState().sessionToken === store.sessionToken) useOrderStore.getState().setOrderSubmitting(false);
     }
   };
 
@@ -195,7 +203,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
                     >
                       +
                     </button>
-                    <span className="font-bold text-sm w-16 text-right">
+                    <span className="font-bold text-sm min-w-16 text-right">
                       € {((Number(product.price) + Number(product.variations.find((v) => v.id === variationId)?.price_delta ?? 0)) * quantity).toFixed(2)}
                     </span>
                   </div>
@@ -265,7 +273,9 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
+        <div>
+          <button type="button" aria-expanded={paymentOpen} onClick={() => setPaymentOpen((open) => !open)} className={`flex w-full items-center justify-between rounded-xl bg-slate-50 px-3 ${mobileLayout ? 'py-3' : 'py-2'} text-left text-sm font-bold text-slate-700`}><span className="flex items-center gap-2"><CreditCard size={16}/> Pagamento · {store.paymentMethod === 'POS' ? 'POS / Carta' : 'Contanti'}</span><ChevronDown size={18} className={`transition-transform ${paymentOpen ? 'rotate-180' : ''}`}/></button>
+          {paymentOpen && <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
             onClick={() => store.setPaymentMethod('CASH')}
@@ -288,6 +298,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
           >
             POS / CARTA
           </button>
+          </div>}
         </div>
 
         <button

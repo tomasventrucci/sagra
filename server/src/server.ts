@@ -12,10 +12,37 @@ import { PrinterHealthMonitor } from './services/printerHealthService';
 dotenv.config();
 
 const sessions = new Map<string, { userId: number; role: string }>();
+const userLocks = new Map<number, Promise<void>>();
+async function withUserLock<T>(userId: number, work: () => Promise<T>): Promise<T> {
+  const previous = userLocks.get(userId) ?? Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => { release = resolve; });
+  const tail = previous.then(() => next);
+  userLocks.set(userId, tail);
+  await previous;
+  try { return await work(); }
+  finally { release(); if (userLocks.get(userId) === tail) userLocks.delete(userId); }
+}
 
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: '*' } });
+const sessionSockets = io.of('/session');
+const sessionSocketOwners = new Map<string, string>();
+sessionSockets.use((socket, next) => {
+  const token = socket.handshake.auth?.token;
+  if (typeof token !== 'string' || !sessions.has(token)) { next(new Error('SESSION_INVALID')); return; }
+  if (sessionSocketOwners.has(token)) { next(new Error('SESSION_IN_USE')); return; }
+  socket.data.sessionToken = token;
+  sessionSocketOwners.set(token, socket.id);
+  next();
+});
+sessionSockets.on('connection', (socket) => {
+  const token: string = socket.data.sessionToken;
+  if (!sessions.has(token)) { sessionSocketOwners.delete(token); socket.disconnect(); return; }
+  void socket.join(token);
+  socket.on('disconnect', () => { if (sessionSocketOwners.get(token) === socket.id) sessionSocketOwners.delete(token); });
+});
 const printerHealthMonitor = new PrinterHealthMonitor(pool, (snapshot) => io.emit('printer:status', snapshot));
 
 app.use(express.json());
@@ -37,9 +64,10 @@ app.get('/api/users', async (_req, res) => {
 // 0.2 Verifica PIN e login operatore
 app.post('/api/auth/login', async (req, res) => {
   try {
-    const { userId, pin } = req.body;
+    const { userId, pin, replaceSession } = req.body;
+    if (replaceSession !== undefined && typeof replaceSession !== 'boolean') { res.status(400).json({ error: 'Richiesta non valida.' }); return; }
     const result = await pool.query(
-      'SELECT id, name, role, cash_change_enabled FROM users WHERE id = $1 AND pin_code = $2 AND is_active = TRUE',
+      'SELECT id, name, role, cash_change_enabled, font_scale FROM users WHERE id = $1 AND pin_code = $2 AND is_active = TRUE',
       [userId, pin]
     );
 
@@ -48,9 +76,30 @@ app.post('/api/auth/login', async (req, res) => {
       return;
     }
 
-    const token = randomBytes(32).toString('hex');
-    sessions.set(token, { userId: result.rows[0].id, role: result.rows[0].role });
-    res.json({ user: result.rows[0], token });
+    const user = result.rows[0];
+    const prior = [...sessions.entries()].filter(([, session]) => session.userId === user.id);
+    let draftSyncWarning = false;
+    if (replaceSession === true && user.role === 'OPERATOR' && prior.length) {
+      try {
+        const replies = await sessionSockets.to(prior[0][0]).timeout(2500).emitWithAck('draft:flush');
+        draftSyncWarning = replies.length !== 1 || replies[0]?.synced !== true;
+      } catch { draftSyncWarning = true; }
+    }
+    await withUserLock(user.id, async () => {
+      const previous = [...sessions.entries()].filter(([, session]) => session.userId === user.id);
+      if (previous.length && replaceSession !== true) { res.status(409).json({ code: 'SESSION_ACTIVE', error: 'Questo utente è già connesso.' }); return; }
+      if (replaceSession === true && previous.some(([oldToken]) => !prior.some(([originalToken]) => originalToken === oldToken))) {
+        res.status(409).json({ code: 'SESSION_ACTIVE', error: 'La sessione attiva è cambiata. Conferma nuovamente per accedere.' }); return;
+      }
+      for (const [oldToken] of previous) {
+        sessions.delete(oldToken);
+        sessionSockets.to(oldToken).emit('session:replaced');
+        sessionSockets.in(oldToken).disconnectSockets();
+      }
+      const token = randomBytes(32).toString('hex');
+      sessions.set(token, { userId: user.id, role: user.role });
+      res.json({ user, token, draftSyncWarning });
+    });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -60,7 +109,8 @@ app.post('/api/auth/login', async (req, res) => {
 const requireAdmin = (req: express.Request, res: express.Response, next: express.NextFunction) => {
   const token = req.header('authorization')?.replace(/^Bearer\s+/i, '');
   const session = token ? sessions.get(token) : undefined;
-  if (!session || session.role !== 'ADMIN') {
+  if (!session) { res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' }); return; }
+  if (session.role !== 'ADMIN') {
     res.status(403).json({ error: 'Accesso riservato all’amministratore.' });
     return;
   }
@@ -69,7 +119,11 @@ const requireAdmin = (req: express.Request, res: express.Response, next: express
 
 const revokeUserSessions = (userId: number) => {
   for (const [token, session] of sessions.entries()) {
-    if (session.userId === userId) sessions.delete(token);
+    if (session.userId === userId) {
+      sessions.delete(token);
+      sessionSockets.to(token).emit('session:revoked');
+      sessionSockets.in(token).disconnectSockets();
+    }
   }
 };
 
@@ -77,6 +131,77 @@ const requestSession = (req: express.Request) => {
   const token = req.header('authorization')?.replace(/^Bearer\s+/i, '');
   return token ? sessions.get(token) : undefined;
 };
+
+app.get('/api/auth/session', (req, res) => {
+  if (!requestSession(req)) { res.status(401).json({ error: 'Sessione non più valida.' }); return; }
+  res.json({ active: true });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  const token = req.header('authorization')?.replace(/^Bearer\s+/i, '');
+  if (token) { sessions.delete(token); sessionSockets.in(token).disconnectSockets(); }
+  res.status(204).end();
+});
+
+app.get('/api/me/order-draft', async (req, res) => {
+  const session = requestSession(req);
+  if (!session) { res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' }); return; }
+  if (session.role !== 'OPERATOR') { res.status(403).json({ error: 'Accesso riservato agli operatori.' }); return; }
+  try {
+    const localDraftId = typeof req.query.localDraftId === 'string' && /^[a-f0-9]{32}$/.test(req.query.localDraftId) ? req.query.localDraftId : null;
+    const [result, active, completed] = await Promise.all([pool.query(`SELECT d.event_id,d.draft_id,d.data,d.updated_at FROM order_drafts d
+      JOIN events e ON e.id=d.event_id AND e.is_active=TRUE WHERE d.user_id=$1`, [session.userId]),
+      pool.query('SELECT id FROM events WHERE is_active=TRUE LIMIT 1'),
+      localDraftId ? pool.query('SELECT daily_number FROM orders WHERE client_draft_id=$1 AND user_id=$2', [localDraftId,session.userId]) : Promise.resolve({ rows: [] }),
+    ]);
+    if (!requestSession(req)) { res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' }); return; }
+    res.json({ draft: result.rows[0] ?? null, activeEventId: active.rows[0]?.id ?? null, localConfirmedOrder: completed.rows[0]?.daily_number ?? null });
+  } catch { res.status(500).json({ error: 'Impossibile caricare la bozza ordine.' }); }
+});
+
+app.put('/api/me/order-draft', async (req, res) => {
+  const session = requestSession(req);
+  if (!session) { res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' }); return; }
+  if (session.role !== 'OPERATOR') { res.status(403).json({ error: 'Accesso riservato agli operatori.' }); return; }
+  const { eventId, draftId, data } = req.body;
+  if (!Number.isInteger(eventId) || eventId <= 0 || typeof draftId !== 'string' || !/^[a-f0-9]{32}$/.test(draftId) || !data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.items) || data.items.length > 500) { res.status(400).json({ error: 'Bozza ordine non valida.' }); return; }
+  try {
+    await withUserLock(session.userId, async () => {
+      if (!requestSession(req)) { res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' }); return; }
+      const active = await pool.query('SELECT id FROM events WHERE id=$1 AND is_active=TRUE', [eventId]);
+      if (!active.rowCount) { res.status(409).json({ error: 'La sagra della bozza non è più attiva.' }); return; }
+      const completed = await pool.query('SELECT 1 FROM orders WHERE client_draft_id=$1', [draftId]);
+      if (completed.rowCount) { res.status(409).json({ code: 'DRAFT_COMPLETED', error: 'Questa bozza è già stata confermata.' }); return; }
+      await pool.query(`INSERT INTO order_drafts(user_id,event_id,draft_id,data) VALUES ($1,$2,$3,$4)
+        ON CONFLICT (user_id) DO UPDATE SET event_id=EXCLUDED.event_id,draft_id=EXCLUDED.draft_id,data=EXCLUDED.data,updated_at=NOW()`, [session.userId,eventId,draftId,JSON.stringify(data)]);
+      res.json({ saved: true });
+    });
+  } catch { res.status(500).json({ error: 'Impossibile sincronizzare la bozza ordine.' }); }
+});
+
+app.get('/api/me/font-scale', async (req, res) => {
+  const session = requestSession(req);
+  if (!session) { res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' }); return; }
+  try {
+    const result = await pool.query('SELECT font_scale FROM users WHERE id=$1 AND is_active=TRUE', [session.userId]);
+    if (!result.rowCount) { res.status(401).json({ error: 'Utente non disponibile. Accedi di nuovo.' }); return; }
+    res.json({ fontScale: result.rows[0].font_scale });
+  } catch { res.status(500).json({ error: 'Impossibile caricare la dimensione del testo.' }); }
+});
+
+app.put('/api/me/font-scale', async (req, res) => {
+  const session = requestSession(req);
+  if (!session) { res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' }); return; }
+  const { fontScale } = req.body;
+  if (!Number.isInteger(fontScale) || ![90, 100, 110, 120, 130].includes(fontScale)) {
+    res.status(400).json({ error: 'Dimensione del testo non valida.' }); return;
+  }
+  try {
+    const result = await pool.query('UPDATE users SET font_scale=$1 WHERE id=$2 AND is_active=TRUE RETURNING font_scale', [fontScale, session.userId]);
+    if (!result.rowCount) { res.status(401).json({ error: 'Utente non disponibile. Accedi di nuovo.' }); return; }
+    res.json({ fontScale: result.rows[0].font_scale });
+  } catch { res.status(500).json({ error: 'Impossibile salvare la dimensione del testo.' }); }
+});
 
 const validDepartment = (body: any) => {
   return typeof body.name === 'string' && body.name.trim().length > 0 && body.name.trim().length <= 50 &&
@@ -357,6 +482,8 @@ app.post('/api/admin/events', requireAdmin, async (req, res) => {
         VALUES ($1,$2,$3,$4,$5,$6,0,$7,$8,$9,$10,$11) RETURNING id`, [newId, categoryMap.get(Number(product.category_id)), departmentMap.get(Number(product.department_id)), product.name, product.price, product.track_stock, product.variation_required, product.sort_order, product.is_active, product.code, product.description]);
       const variations = await client.query('SELECT name,sort_order,is_active,has_price,price_delta FROM product_variations WHERE product_id=$1 ORDER BY sort_order,id', [product.id]);
       for (const variation of variations.rows) await client.query('INSERT INTO product_variations (product_id,name,sort_order,is_active,has_price,price_delta) VALUES ($1,$2,$3,$4,$5,$6)', [copy.rows[0].id, variation.name, variation.sort_order, variation.is_active, variation.has_price, variation.price_delta]);
+      await client.query(`INSERT INTO kitchen_user_products(event_id,user_id,product_id)
+        SELECT $1,user_id,$2 FROM kitchen_user_products WHERE event_id=$3 AND product_id=$4`, [newId,copy.rows[0].id,sourceId,product.id]);
     }
     const oldModes = await client.query('SELECT * FROM order_modes WHERE event_id=$1 ORDER BY sort_order,id', [sourceId]);
     copied.orderModes = oldModes.rowCount ?? 0;
@@ -935,8 +1062,9 @@ app.post('/api/admin/reports/print', requireAdmin, async (req, res) => {
   if (!['TOTALS', 'SHIFT'].includes(type) || !Number.isInteger(Number(printerId)) || Number(printerId) <= 0) {
     res.status(400).json({ error: 'Seleziona il tipo di report e una stampante valida.' }); return;
   }
+  if (req.body.showVariationDetails !== undefined && typeof req.body.showVariationDetails !== 'boolean') { res.status(400).json({ error: 'Opzione dettaglio variazioni non valida.' }); return; }
   try {
-    const filters = reportFilters({ ...req.body, userIds: type === 'SHIFT' ? req.body.userIds : undefined });
+    const filters = reportFilters(req.body);
     if (type === 'SHIFT' && !req.body.userIds) { res.status(400).json({ error: 'Per la chiusura turno seleziona almeno un operatore.' }); return; }
     const printerResult = await pool.query(`SELECT p.*,pp.header_text AS profile_header_text,pp.footer_text AS profile_footer_text,
         pp.header_size AS profile_header_size,pp.order_info_size AS profile_order_info_size,
@@ -949,23 +1077,63 @@ app.post('/api/admin/reports/print', requireAdmin, async (req, res) => {
     if (!printerResult.rowCount) { res.status(400).json({ error: 'Stampante non trovata o inattiva.' }); return; }
     const report = await loadReport(filters);
     const printer = printerResult.rows[0];
-    const money = (value: unknown) => `${Number(value ?? 0).toFixed(2)} EUR`;
-    const lines: string[] = [type === 'SHIFT' ? 'CHIUSURA TURNO' : 'TOTALI ATTUALI', `Serata ID ${req.body.eventId}`];
-    if (req.body.from || req.body.to) lines.push(`Periodo: ${req.body.from ?? 'inizio'} - ${req.body.to ?? 'ora'}`);
+    const event = await pool.query('SELECT name FROM events WHERE id=$1', [Number(req.body.eventId)]);
+    if (!event.rowCount) { res.status(404).json({ error: 'Sagra non trovata.' }); return; }
+    const money = (value: unknown) => `${Number(value ?? 0).toFixed(2).replace('.', ',')} EUR`;
+    const document: PrintDocument = { kind: 'INTERNAL', lines: [
+      { text: type === 'SHIFT' ? 'RIEPILOGO OPERATORI' : 'TOTALI ATTUALI', section: 'header', bold: true, align: 'center' },
+      { text: event.rows[0].name, bold: true, align: 'center' },
+      { text: `Stampa: ${new Date().toLocaleString('it-IT', { timeZone: 'Europe/Rome', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}` },
+      { text: '------------------------------------' },
+    ] };
+    const metric = (label: string, value: string) => {
+      const gap = 36 - label.length - value.length;
+      if (gap >= 1) document.lines.push({ text: `${label}${' '.repeat(gap)}${value}` });
+      else document.lines.push({ text: label }, { text: value, align: 'right' });
+    };
+    const separator = () => document.lines.push({ text: '------------------------------------' });
     if (type === 'SHIFT') {
-      lines.push('', `Operatori: ${report.operators.map((row: any) => row.operator_name).join(', ')}`);
-      for (const row of report.operators) lines.push(`${row.operator_name}: ${row.order_count} ord. · omaggi ${money(row.discount_total)} · contanti ${money(row.cash_net)}`);
-      lines.push(`Ordini totali: ${report.totals.order_count}`, `Omaggi totali: ${money(report.totals.discount_total)}`, `Contanti da versare: ${money(report.operators.reduce((sum: number, row: any) => sum + Number(row.cash_net), 0))}`, '', 'Firma: ____________________');
+      const selectedIds = req.body.userIds === 'all' ? null : String(req.body.userIds).split(',').filter(Boolean).map(Number);
+      const selectedOperators = await pool.query("SELECT id,name FROM users WHERE role='OPERATOR' AND ($1::integer[] IS NULL OR id=ANY($1::integer[])) ORDER BY name,id", [selectedIds]);
+      const rows = new Map<number, any>(report.operators.map((row: any) => [Number(row.user_id), row]));
+      for (const operator of selectedOperators.rows) {
+        const row = rows.get(Number(operator.id));
+        document.lines.push({ text: operator.name, bold: true });
+        metric('Ordini', String(row?.order_count ?? 0));
+        metric('Sconti e omaggi', money(row?.discount_total));
+        metric('Contanti', money(row?.cash_net));
+        separator();
+      }
+      metric('Ordini totali', String(report.totals.order_count));
+      metric('Sconti e omaggi totali', money(report.totals.discount_total));
+      metric('Contanti da versare', money(report.operators.reduce((sum: number, row: any) => sum + Number(row.cash_net), 0)));
+      document.lines.push({ text: '' }, { text: 'Firma: ____________________' });
     } else {
-      lines.push('', `Lordo: ${money(report.totals.gross_total)}`, `Sconti/omaggi: ${money(report.totals.discount_total)}`, `Netto incassato: ${money(report.totals.paid_net)}`, `Contanti: ${money(report.payments.CASH?.amount)}`, `POS: ${money(report.payments.POS?.amount)}`, `Da incassare: ${money(report.totals.unpaid_net)}`, `Coperti: ${report.totals.covers}`, `Ordini: ${report.totals.order_count}`, '', 'ARTICOLI');
-      for (const [kind, label] of [['FREE_DRINKS', 'Omaggio bere'], ['FREE_ALL', 'Omaggio totale'], ['PERCENTAGE', 'Sconto %']]) lines.splice(3, 0, `${label}: ${money(report.discounts[kind]?.amount)}`);
-      for (const row of report.products) lines.push(`${row.quantity}x ${row.product_name}${row.variation_name ? ` - ${row.variation_name}` : ''} ${money(row.gross_value)}`);
-    }
-    const document = plainTextDocument(lines.join('\n'));
-    if (document.lines[0]) document.lines[0].section = 'header';
-    const articleHeading = lines.indexOf('ARTICOLI');
-    if (articleHeading >= 0) {
-      for (let index = articleHeading + 1; index < document.lines.length; index += 1) document.lines[index].section = 'items';
+      metric('Lordo', money(report.totals.gross_total));
+      metric('Sconti e omaggi', money(report.totals.discount_total));
+      for (const [kind, label] of [['FREE_DRINKS', 'Omaggio bere'], ['FREE_ALL', 'Omaggio totale'], ['PERCENTAGE', 'Sconto %']]) metric(`  ${label}`, money(report.discounts[kind]?.amount));
+      metric('Netto incassato', money(report.totals.paid_net));
+      metric('Contanti', money(report.payments.CASH?.amount));
+      metric('POS', money(report.payments.POS?.amount));
+      metric('Da incassare', money(report.totals.unpaid_net));
+      metric('Coperti', String(report.totals.covers));
+      metric('Ordini', String(report.totals.order_count));
+      separator();
+      document.lines.push({ text: 'ARTICOLI', bold: true });
+      const articles = new Map<string, { name: string; variation: string; quantity: number; value: number }>();
+      for (const row of report.products) {
+        const key = JSON.stringify([row.category_id, row.product_id, row.product_name, ...(req.body.showVariationDetails ? [row.variation_name] : [])]);
+        const entry = articles.get(key) ?? { name: row.product_name, variation: req.body.showVariationDetails ? row.variation_name : '', quantity: 0, value: 0 };
+        entry.quantity += Number(row.quantity);
+        entry.value += Number(row.gross_value);
+        articles.set(key, entry);
+      }
+      for (const row of articles.values()) {
+        document.lines.push({ text: `${row.quantity}x ${row.name}`, section: 'items' });
+        if (row.variation) document.lines.push({ text: `  ${row.variation}`, section: 'items' });
+        else if (req.body.showVariationDetails) document.lines.push({ text: '  Senza variazione', section: 'items' });
+        document.lines.push({ text: money(row.value), section: 'items', align: 'right' });
+      }
     }
     await printDocument(toPrinterConfig(printer), document);
     res.json({ message: 'Report inviato alla stampante.' });
@@ -1080,11 +1248,126 @@ app.put('/api/admin/products/:id', requireAdmin, async (req, res) => {
   }
 });
 
+app.get('/api/admin/users/:id/kitchen-products', requireAdmin, async (req, res) => {
+  const eventId = requestEventId(req);
+  const userId = Number(req.params.id);
+  if (!eventId || !Number.isInteger(userId) || userId <= 0) { res.status(400).json({ error: 'Utente o sagra non valido.' }); return; }
+  try {
+    const user = await pool.query("SELECT id FROM users WHERE id=$1 AND role='KITCHEN'", [userId]);
+    if (!user.rowCount) { res.status(404).json({ error: 'Utente cucina non trovato.' }); return; }
+    const result = await pool.query(`SELECT p.id,p.name,c.name AS category_name,p.is_active,
+      EXISTS (SELECT 1 FROM kitchen_user_products a WHERE a.event_id=p.event_id AND a.product_id=p.id AND a.user_id=$2) AS is_enabled
+      FROM products p JOIN categories c ON c.id=p.category_id AND c.event_id=p.event_id
+      WHERE p.event_id=$1 ORDER BY c.sort_order,c.name,p.sort_order,p.name`, [eventId, userId]);
+    res.json({ products: result.rows });
+  } catch { res.status(500).json({ error: 'Impossibile caricare gli articoli assegnabili.' }); }
+});
+
+app.put('/api/admin/users/:id/kitchen-products', requireAdmin, async (req, res) => {
+  const eventId = requestEventId(req);
+  const userId = Number(req.params.id);
+  const ids = req.body.productIds;
+  if (!eventId || !Number.isInteger(userId) || userId <= 0 || !Array.isArray(ids) || ids.some((id: unknown) => !Number.isInteger(id) || Number(id) <= 0) || new Set(ids).size !== ids.length) { res.status(400).json({ error: 'Selezione articoli non valida.' }); return; }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const user = await client.query("SELECT id FROM users WHERE id=$1 AND role='KITCHEN' FOR UPDATE", [userId]);
+    if (!user.rowCount) throw new Error('Utente cucina non trovato.');
+    const event = await client.query('SELECT id FROM events WHERE id=$1', [eventId]);
+    if (!event.rowCount) throw new Error('Sagra non trovata.');
+    const products = await client.query('SELECT id FROM products WHERE event_id=$1 AND id=ANY($2::integer[])', [eventId, ids]);
+    if (products.rowCount !== ids.length) throw new Error('Uno o più articoli non appartengono alla sagra selezionata.');
+    await client.query('DELETE FROM kitchen_user_products WHERE event_id=$1 AND user_id=$2', [eventId, userId]);
+    for (const id of ids) await client.query('INSERT INTO kitchen_user_products(event_id,user_id,product_id) VALUES ($1,$2,$3)', [eventId,userId,id]);
+    await client.query('COMMIT');
+    io.emit('kitchen:updated', { eventId });
+    res.json({ success: true });
+  } catch (error: any) { await client.query('ROLLBACK'); res.status(400).json({ error: error.message }); }
+  finally { client.release(); }
+});
+
+app.get('/api/kitchen/queue', async (req, res) => {
+  const session = requestSession(req);
+  if (!session) { res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' }); return; }
+  if (session.role !== 'KITCHEN') { res.status(403).json({ error: 'Accesso riservato alla cucina.' }); return; }
+  try {
+    const event = await pool.query('SELECT id,name FROM events WHERE is_active=TRUE LIMIT 1');
+    if (!event.rowCount) { res.status(409).json({ error: 'Nessuna sagra attiva al momento.' }); return; }
+    const eventId = event.rows[0].id;
+    const products = await pool.query(`SELECT p.id,p.name,c.name AS category_name,c.color_hex,
+      COALESCE(q.variants,'[]'::json) AS variants
+      FROM kitchen_user_products a JOIN products p ON p.event_id=a.event_id AND p.id=a.product_id
+      JOIN categories c ON c.event_id=p.event_id AND c.id=p.category_id
+      LEFT JOIN LATERAL (SELECT json_agg(json_build_object('variationId',x.variation_id,'variationName',x.variation_name,'pending',x.pending) ORDER BY x.variation_name,x.variation_id) AS variants
+        FROM (SELECT oi.variation_id,MAX(oi.variation_name) AS variation_name,SUM(oi.quantity-oi.delivered_quantity)::integer AS pending
+          FROM order_items oi JOIN orders o ON o.id=oi.order_id AND o.event_id=oi.event_id
+          WHERE oi.event_id=p.event_id AND oi.product_id=p.id AND o.status <> 'CANCELLED'
+          GROUP BY oi.variation_id HAVING SUM(oi.quantity-oi.delivered_quantity)>0) x) q ON TRUE
+      WHERE a.event_id=$1 AND a.user_id=$2 ORDER BY c.sort_order,c.name,p.sort_order,p.name`, [eventId,session.userId]);
+    const lastDelivery = await pool.query(`SELECT d.id,p.name AS product_name,oi.variation_name FROM kitchen_deliveries d
+      JOIN order_items oi ON oi.id=d.order_item_id JOIN orders o ON o.id=oi.order_id
+      JOIN products p ON p.id=oi.product_id AND p.event_id=oi.event_id
+      JOIN kitchen_user_products a ON a.product_id=oi.product_id AND a.event_id=oi.event_id AND a.user_id=d.user_id
+      WHERE d.user_id=$1 AND oi.event_id=$2 AND d.undone_at IS NULL AND o.status <> 'CANCELLED' ORDER BY d.id DESC LIMIT 1`, [session.userId,eventId]);
+    res.json({ eventId,eventName:event.rows[0].name,products:products.rows,lastDelivery:lastDelivery.rows[0] ?? null });
+  } catch { res.status(500).json({ error: 'Impossibile caricare la coda cucina.' }); }
+});
+
+app.post('/api/kitchen/deliver', async (req, res) => {
+  const session = requestSession(req);
+  if (!session) { res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' }); return; }
+  if (session.role !== 'KITCHEN') { res.status(403).json({ error: 'Accesso riservato alla cucina.' }); return; }
+  const { eventId, productId, variationId } = req.body;
+  if (![eventId,productId].every((id) => Number.isInteger(id) && id > 0) || !(variationId === null || (Number.isInteger(variationId) && variationId > 0))) { res.status(400).json({ error: 'Articolo o variazione non valida.' }); return; }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const item = await client.query(`SELECT oi.id FROM order_items oi JOIN orders o ON o.id=oi.order_id AND o.event_id=oi.event_id
+      JOIN events e ON e.id=oi.event_id AND e.is_active=TRUE
+      JOIN kitchen_user_products a ON a.event_id=oi.event_id AND a.product_id=oi.product_id AND a.user_id=$4
+      WHERE oi.event_id=$1 AND oi.product_id=$2 AND oi.variation_id IS NOT DISTINCT FROM $3::integer
+        AND o.status <> 'CANCELLED' AND oi.delivered_quantity < oi.quantity
+      ORDER BY o.created_at,oi.id FOR UPDATE OF oi LIMIT 1`, [eventId,productId,variationId,session.userId]);
+    if (!item.rowCount) { await client.query('ROLLBACK'); res.status(409).json({ error: 'Nessuna unità da consegnare o articolo non assegnato.' }); return; }
+    await client.query('UPDATE order_items SET delivered_quantity=delivered_quantity+1 WHERE id=$1', [item.rows[0].id]);
+    const delivery = await client.query('INSERT INTO kitchen_deliveries(order_item_id,user_id) VALUES ($1,$2) RETURNING id', [item.rows[0].id,session.userId]);
+    await client.query('COMMIT');
+    io.emit('kitchen:updated', { eventId });
+    res.json({ deliveryId: delivery.rows[0].id });
+  } catch { await client.query('ROLLBACK'); res.status(500).json({ error: 'Impossibile registrare la consegna.' }); }
+  finally { client.release(); }
+});
+
+app.post('/api/kitchen/deliveries/:id/undo', async (req, res) => {
+  const session = requestSession(req);
+  if (!session) { res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' }); return; }
+  if (session.role !== 'KITCHEN') { res.status(403).json({ error: 'Accesso riservato alla cucina.' }); return; }
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id <= 0) { res.status(400).json({ error: 'Consegna non valida.' }); return; }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const delivery = await client.query(`SELECT d.id,d.order_item_id,oi.event_id FROM kitchen_deliveries d
+      JOIN order_items oi ON oi.id=d.order_item_id JOIN orders o ON o.id=oi.order_id
+      JOIN events e ON e.id=oi.event_id AND e.is_active=TRUE
+      JOIN kitchen_user_products a ON a.event_id=oi.event_id AND a.product_id=oi.product_id AND a.user_id=$2
+      WHERE d.id=$1 AND d.user_id=$2 AND d.undone_at IS NULL AND o.status <> 'CANCELLED' FOR UPDATE OF d,oi`, [id,session.userId]);
+    if (!delivery.rowCount) { await client.query('ROLLBACK'); res.status(409).json({ error: 'Consegna non più annullabile.' }); return; }
+    await client.query('UPDATE order_items SET delivered_quantity=delivered_quantity-1 WHERE id=$1 AND delivered_quantity>0', [delivery.rows[0].order_item_id]);
+    await client.query('UPDATE kitchen_deliveries SET undone_at=NOW() WHERE id=$1', [id]);
+    await client.query('COMMIT');
+    io.emit('kitchen:updated', { eventId: delivery.rows[0].event_id });
+    res.json({ success:true });
+  } catch { await client.query('ROLLBACK'); res.status(500).json({ error: 'Impossibile annullare la consegna.' }); }
+  finally { client.release(); }
+});
+
 // 1. Endpoint Menu (Categorie e Prodotti attivi)
 app.get('/api/menu', async (_req, res) => {
   try {
     const session = requestSession(_req);
     if (!session) { res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' }); return; }
+    if (session.role !== 'OPERATOR') { res.status(403).json({ error: 'Accesso riservato agli operatori.' }); return; }
     const activeEvent = await pool.query('SELECT id,name FROM events WHERE is_active=TRUE LIMIT 1');
     if (!activeEvent.rowCount) { res.status(409).json({ error: 'Nessuna sagra attiva al momento.' }); return; }
     const eventId = activeEvent.rows[0].id;
@@ -1141,7 +1424,7 @@ app.get('/api/orders/my', async (req, res) => {
       res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' });
       return;
     }
-    if (session.role === 'ADMIN') { res.status(403).json({ error: 'Lo storico ordini è riservato agli operatori.' }); return; }
+    if (session.role !== 'OPERATOR') { res.status(403).json({ error: 'Lo storico ordini è riservato agli operatori.' }); return; }
 
     const ordRes = await pool.query(
       `SELECT o.*,
@@ -1173,7 +1456,7 @@ app.get('/api/orders/my', async (req, res) => {
 app.post('/api/orders/:id/reprint', async (req, res) => {
   const session = requestSession(req);
   if (!session) { res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' }); return; }
-  if (session.role === 'ADMIN') { res.status(403).json({ error: 'La ristampa è riservata agli operatori.' }); return; }
+  if (session.role !== 'OPERATOR') { res.status(403).json({ error: 'La ristampa è riservata agli operatori.' }); return; }
   const orderId = Number(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id);
   if (!Number.isInteger(orderId) || orderId <= 0) { res.status(400).json({ error: 'Identificativo ordine non valido.' }); return; }
 
@@ -1261,9 +1544,12 @@ app.post('/api/orders', async (req, res) => {
   try {
     const session = requestSession(req);
     if (!session) { res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' }); return; }
-    if (session.role === 'ADMIN' || session.userId !== Number(req.body.userId)) { res.status(403).json({ error: 'Non sei autorizzato a inviare questo ordine.' }); return; }
-    const result = await createOrderTransaction(req.body, io);
-    res.status(201).json(result);
+    if (session.role !== 'OPERATOR' || session.userId !== Number(req.body.userId)) { res.status(403).json({ error: 'Non sei autorizzato a inviare questo ordine.' }); return; }
+    await withUserLock(session.userId, async () => {
+      if (!requestSession(req)) { res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' }); return; }
+      const result = await createOrderTransaction(req.body, io);
+      res.status(201).json(result);
+    });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }

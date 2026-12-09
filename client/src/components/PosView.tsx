@@ -100,7 +100,7 @@ export function PosView({
         </div>
       </div>
 
-      {productInfo && <InfoDialog title={productInfo.name} message={productInfo.description} onClose={() => setProductInfo(null)}/>}
+      {productInfo && <InfoDialog title={productInfo.name} message={productInfo.description} messageClassName="text-lg" onClose={() => setProductInfo(null)}/>}
       {productForVariation && <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4" onClick={() => setProductForVariation(null)}>
         <section role="dialog" aria-modal="true" aria-labelledby="required-variation-title" onClick={(event) => event.stopPropagation()} className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl">
           <h2 id="required-variation-title" className="text-xl font-extrabold">Scegli una variazione</h2>

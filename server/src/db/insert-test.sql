@@ -46,7 +46,8 @@ INSERT INTO printers (event_id, name, manufacturer, model, printer_ip, printer_p
 INSERT INTO departments (event_id, name, printer_id, print_covers) VALUES
 (1, 'Cucina', 1, FALSE),
 (1, 'Griglia', 2, FALSE),
-(1, 'Bar', 3, TRUE); -- Bar stampa sempre i COPERTI in grande
+(1, 'Bar', 3, TRUE), -- Bar stampa sempre i COPERTI in grande
+(1, 'Contorni', 1, FALSE); -- Condivide la stampante della cucina
 
 -- 4.5 Categorie Menu
 INSERT INTO categories (event_id, name, color_hex, sort_order, is_beverage) VALUES
@@ -68,12 +69,50 @@ INSERT INTO products (event_id, category_id, department_id, name, price, track_s
 (1, 2, 2, 'Tagliata di Manzo', 15.00, TRUE, 40, 2),
 (1, 2, 2, 'Panino con Salamella', 6.00, FALSE, 0, 3),
 
--- Contorni (Cat 3 -> Reparto 1 Cucina)
-(1, 3, 1, 'Patatine Fritte', 4.00, FALSE, 0, 1),
-(1, 3, 1, 'Insalata Mista', 3.50, FALSE, 0, 2),
+-- Contorni (Cat 3 -> Reparto 4 Contorni)
+(1, 3, 4, 'Patatine Fritte', 4.00, FALSE, 0, 1),
+(1, 3, 4, 'Insalata Mista', 3.50, FALSE, 0, 2),
 
 -- Bevande (Cat 4 -> Reparto 3 Bar - is_beverage = TRUE)
 (1, 4, 3, 'Acqua Naturale 1L', 1.50, FALSE, 0, 1);
+
+-- Altri 30 articoli di prova, distribuiti tra cucina, contorni e griglia.
+INSERT INTO products (event_id,category_id,department_id,name,price,track_stock,stock_qty,sort_order) VALUES
+(1,1,1,'Cappelletti al Ragù',10.00,FALSE,0,4),
+(1,1,1,'Strozzapreti alla Salsiccia',9.50,FALSE,0,5),
+(1,1,1,'Passatelli in Brodo',9.00,FALSE,0,6),
+(1,1,1,'Tortelli di Patate',9.50,FALSE,0,7),
+(1,1,1,'Risotto ai Funghi',9.00,FALSE,0,8),
+(1,1,1,'Penne al Pomodoro',7.50,FALSE,0,9),
+(1,1,1,'Tagliolini al Tartufo',11.00,FALSE,0,10),
+(1,1,1,'Gnocchi al Ragù',8.50,FALSE,0,11),
+(1,1,1,'Pasta al Forno',8.50,FALSE,0,12),
+(1,1,1,'Cappellacci Ricotta e Spinaci',9.50,FALSE,0,13),
+(1,3,4,'Patate al Forno',4.00,FALSE,0,3),
+(1,3,4,'Verdure Grigliate',5.00,FALSE,0,4),
+(1,3,4,'Pomodori Gratinati',4.50,FALSE,0,5),
+(1,3,4,'Melanzane Grigliate',4.50,FALSE,0,6),
+(1,3,4,'Zucchine Trifolate',4.00,FALSE,0,7),
+(1,3,4,'Cipolle al Forno',4.00,FALSE,0,8),
+(1,3,4,'Fagioli in Umido',4.50,FALSE,0,9),
+(1,3,4,'Erbe di Campo',5.00,FALSE,0,10),
+(1,3,4,'Peperoni Arrostiti',4.50,FALSE,0,11),
+(1,3,4,'Insalata di Pomodori',4.00,FALSE,0,12),
+(1,2,2,'Salsiccia alla Griglia',7.00,FALSE,0,4),
+(1,2,2,'Costine di Maiale',9.00,FALSE,0,5),
+(1,2,2,'Spiedini di Carne',8.00,FALSE,0,6),
+(1,2,2,'Braciola di Maiale',8.50,FALSE,0,7),
+(1,2,2,'Petto di Pollo alla Griglia',8.50,FALSE,0,8),
+(1,2,2,'Hamburger alla Griglia',8.00,FALSE,0,9),
+(1,2,2,'Galletto alla Griglia',12.00,FALSE,0,10),
+(1,2,2,'Arrosticini',9.00,FALSE,0,11),
+(1,2,2,'Bistecca di Manzo',16.00,FALSE,0,12),
+(1,2,2,'Pancetta alla Griglia',7.50,FALSE,0,13);
+
+-- La postazione di prova segue articoli di categorie e reparti diversi.
+INSERT INTO kitchen_user_products (event_id,user_id,product_id)
+SELECT p.event_id,u.id,p.id FROM products p JOIN users u ON u.name='Monitor Cucina' AND u.role='KITCHEN'
+WHERE p.event_id=1 AND p.department_id IN (1,2,4);
 
 INSERT INTO product_variations (product_id, name, sort_order) VALUES
 (1, 'Senza formaggio', 1), (1, 'Porzione abbondante', 2), (1, 'Da asporto', 3),

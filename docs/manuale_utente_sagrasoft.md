@@ -22,6 +22,8 @@ L'applicazione funziona sulla rete locale della sagra: il PC server ospita appli
 1. Apri nel browser l'indirizzo di SagraSoft comunicato da chi gestisce il server. Sul PC server può essere `http://localhost:3000`; da un altro dispositivo usa l'indirizzo di rete del server e la porta configurata, per esempio `http://192.168.1.10:3000`. L'indirizzo è un esempio, non quello necessariamente in uso.
 2. Scegli **PC** oppure **Tablet / smartphone**. La scelta cambia la disposizione dei comandi e può essere modificata dopo l'accesso.
 3. Seleziona il tuo nome e inserisci il PIN a quattro cifre. L'accesso viene tentato dopo la quarta cifra.
+
+Se l'utente è già connesso, scegli **Annulla** per lasciare attiva la postazione precedente oppure **Procedi** per spostare l'accesso. La bozza dell'ordine viene sincronizzata sul server e caricata sulla nuova postazione. Se la vecchia postazione non conferma la sincronizzazione, un avviso segnala che le ultime modifiche potrebbero mancare: controlla l'ordine prima di confermarlo. Un'eventuale copia locale non sincronizzata può essere recuperata dalla vecchia scheda al successivo accesso; viene chiesto quale versione usare.
 4. Per cambiare utente, usa **Esci** e accedi con il nuovo profilo.
 
 Se il dispositivo non apre la pagina, verifica che sia collegato alla stessa rete del server e chiedi al responsabile di controllare indirizzo, servizio e firewall Windows sulla rete privata.
@@ -190,7 +192,7 @@ Come amministratore, apri **Statistiche** e scegli l'edizione, il periodo e gli 
 
 La lista articoli mostra per impostazione iniziale i totali accorpati. Attiva **Mostra dettaglio variazioni** per vedere le singole voci. I supplementi sono già inclusi nel valore lordo e vengono indicati anche separatamente: non vanno sommati una seconda volta.
 
-**Esporta Excel (.xlsx)** produce un file con fogli Articoli e Operatori secondo i filtri selezionati. Puoi scegliere una stampante e inviare **Stampa totali attuali** oppure **Stampa chiusura turno selezionati**. Quest'ultimo report segue i filtri selezionati: non esiste ancora una gestione automatica dei turni.
+**Esporta Excel (.xlsx)** produce un file con fogli Articoli e Operatori secondo i filtri selezionati. Puoi scegliere una stampante e inviare **Stampa totali attuali** oppure **Stampa riepilogo operatori**. I report usano i filtri selezionati senza stamparli; il riepilogo non chiude un turno e non registra versamenti. La stampa dei totali segue anche la scelta di mostrare o meno il dettaglio delle variazioni.
 
 ## 12. Problemi frequenti
 
