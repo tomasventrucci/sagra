@@ -1,6 +1,22 @@
-# Changelog - Sagra POS
+# Changelog - SagraSoft
 
 Tutte le modifiche rilevanti, le scelte architetturali e i moduli implementati nel progetto sono documentati in questo file.
+
+## - 2026-12-09 (Script di inizializzazione e dati di prova)
+* Separati struttura e dati di esempio in `server/src/db/init.sql` e `server/src/db/insert-test.sql`. I dati di prova includono le fixture per statistiche e storico; rimossi gli script di aggiornamento separati.
+* Durante la fase di test lo schema viene modificato direttamente in `init.sql`, senza migrazioni o retrocompatibilità con dati e strutture precedenti.
+
+## - 2026-12-09 (Descrizione articoli)
+* Descrizione facoltativa fino a 500 caratteri, gestibile dall'admin e consultabile dal menu operatore tramite pulsante informazioni; non viene stampata.
+* La descrizione è inclusa nell'import/export CSV e nella copia delle sagre.
+
+## - 2026-12-09 (Codici articolo e anteprima compatta)
+* I codici generati automaticamente sono progressivi per sagra nel formato ART-000001; le righe invariate dell'anteprima sono richiudibili e inizialmente chiuse.
+
+## - 2026-12-09 (Anteprima importazione listino)
+* L'anteprima mostra prezzi, giacenze e variazioni; controlla il formato CSV e il server rifiuta modifiche se l'articolo è cambiato dopo l'anteprima.
+* Introdotto un codice articolo stabile per sagra, generato se omesso e conservato nella copia delle edizioni.
+* Il nuovo CSV usa il codice articolo; l'anteprima evidenzia righe nuove e da aggiornare, errori e associazioni categoria/reparto. La conferma invia il listino al server per un salvataggio in un'unica transazione.
 
 ## - 2026-12-08 (Maiuscolo per settore di stampa)
 * Ogni settore di comanda interna e riepilogo cliente può essere stampato in maiuscolo tramite un'opzione nel profilo, inizialmente disattivata. Le ristampe usano il profilo attuale.
@@ -113,7 +129,7 @@ Tutte le modifiche rilevanti, le scelte architetturali e i moduli implementati n
 * All'apertura del POS il focus iniziale va al numero tavolo; **Invio/OK** porta in sequenza a Cliente e Coperti.
 
 ## - 2026-12-04 (Dati di test statistiche)
-* Aggiunto `server/src/db/test-statistiche.sql`, che crea un'edizione dimostrativa non attiva con ordini per le statistiche e inserisce tre ordini di oggi nella sagra attiva per provare lo storico.
+* Aggiunti dati di prova per statistiche e storico, oggi consolidati in `server/src/db/insert-test.sql`: un'edizione dimostrativa non attiva e tre ordini di oggi nella sagra attiva.
 * Gli ordini di storico sono assegnati all'operatore demo `TEST Storico - Operatore` (PIN `0000`); lo script è rieseguibile senza duplicarli e non invia stampe.
 
 ## - 2026-12-04 (Export Excel statistiche)

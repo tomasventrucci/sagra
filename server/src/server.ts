@@ -170,14 +170,16 @@ const validProduct = (body: any) => {
     variations.every((variation: any) => variation && typeof variation === 'object' &&
       (variation.id === undefined || (Number.isInteger(variation.id) && variation.id > 0)) &&
       typeof variation.name === 'string' && variation.name.trim().length > 0 && variation.name.trim().length <= 150 &&
-      typeof variation.is_active === 'boolean' && (variation.has_price === undefined || typeof variation.has_price === 'boolean') && Number.isFinite(Number(variation.price_delta ?? 0)) && Number(variation.price_delta ?? 0) >= 0 && Number(variation.price_delta ?? 0) <= 99999999.99) &&
+      typeof variation.is_active === 'boolean' && (variation.has_price === undefined || typeof variation.has_price === 'boolean') && Number.isFinite(Number(variation.price_delta ?? 0)) && Number(variation.price_delta ?? 0) >= 0 && Number(variation.price_delta ?? 0) <= 99999999.99 && Math.abs(Number(variation.price_delta ?? 0) * 100 - Math.round(Number(variation.price_delta ?? 0) * 100)) < 0.000001) &&
     new Set(variations.map((variation: any) => variation.name.trim().toLocaleLowerCase('it'))).size === variations.length &&
     new Set(variations.filter((variation: any) => variation.id !== undefined).map((variation: any) => variation.id)).size === variations.filter((variation: any) => variation.id !== undefined).length;
   return typeof body.name === 'string' && body.name.trim().length > 0 && body.name.trim().length <= 100 &&
+    (body.description === undefined || (typeof body.description === 'string' && body.description.length <= 500)) &&
+    (body.code === undefined || (typeof body.code === 'string' && body.code.trim().length <= 64 && (body.code.trim() === '' || /^[A-Za-z0-9_-]+$/.test(body.code.trim())))) &&
     Number.isInteger(Number(body.category_id)) && Number(body.category_id) > 0 &&
     Number.isInteger(Number(body.department_id)) && Number(body.department_id) > 0 &&
-    Number.isFinite(price) && price >= 0 && price <= 99999999.99 &&
-    Number.isInteger(stockQty) && stockQty >= 0 &&
+    Number.isFinite(price) && price >= 0 && price <= 99999999.99 && Math.abs(price * 100 - Math.round(price * 100)) < 0.000001 &&
+    Number.isInteger(stockQty) && stockQty >= 0 && stockQty <= 2147483647 &&
     typeof body.track_stock === 'boolean' && typeof body.variation_required === 'boolean' &&
     (!variationRequired || (Array.isArray(variations) && variations.some((variation: any) => variation.is_active))) &&
     (body.is_active === undefined || typeof body.is_active === 'boolean') && validVariations;
@@ -239,8 +241,8 @@ app.get('/api/admin/menu', requireAdmin, async (req, res) => {
       pool.query(`SELECT d.id, d.name, d.printer_id, p.name AS printer_name, p.manufacturer, p.model, p.printer_ip, p.printer_port,
                          p.codepage_byte, p.enable_buzzer, d.print_covers, d.is_active
                   FROM departments d JOIN printers p ON p.id=d.printer_id WHERE d.event_id=$1 ORDER BY d.name`, [eventId]),
-      pool.query(`SELECT p.id, p.category_id, p.department_id, p.name, p.price, p.track_stock, p.stock_qty, p.variation_required,
-                         p.sort_order, p.is_active,
+      pool.query(`SELECT p.id, p.code, p.category_id, p.department_id, p.name, p.description, p.price, p.track_stock, p.stock_qty, p.variation_required,
+                         p.sort_order, p.is_active, md5(to_jsonb(p)::text || COALESCE((SELECT jsonb_agg(to_jsonb(pv) ORDER BY pv.id)::text FROM product_variations pv WHERE pv.product_id=p.id), '[]')) AS import_version,
                          COALESCE(json_agg(json_build_object('id', v.id, 'name', v.name, 'is_active', v.is_active, 'has_price', v.has_price, 'price_delta', v.price_delta)
                            ORDER BY v.sort_order, v.id) FILTER (WHERE v.id IS NOT NULL), '[]'::json) AS variations
                   FROM products p LEFT JOIN product_variations v ON v.product_id = p.id
@@ -351,8 +353,8 @@ app.post('/api/admin/events', requireAdmin, async (req, res) => {
     const oldProducts = await client.query('SELECT * FROM products WHERE event_id=$1 ORDER BY sort_order,id', [sourceId]);
     copied.products = oldProducts.rowCount ?? 0;
     for (const product of oldProducts.rows) {
-      const copy = await client.query(`INSERT INTO products (event_id,category_id,department_id,name,price,track_stock,stock_qty,variation_required,sort_order,is_active)
-        VALUES ($1,$2,$3,$4,$5,$6,0,$7,$8,$9) RETURNING id`, [newId, categoryMap.get(Number(product.category_id)), departmentMap.get(Number(product.department_id)), product.name, product.price, product.track_stock, product.variation_required, product.sort_order, product.is_active]);
+      const copy = await client.query(`INSERT INTO products (event_id,category_id,department_id,name,price,track_stock,stock_qty,variation_required,sort_order,is_active,code,description)
+        VALUES ($1,$2,$3,$4,$5,$6,0,$7,$8,$9,$10,$11) RETURNING id`, [newId, categoryMap.get(Number(product.category_id)), departmentMap.get(Number(product.department_id)), product.name, product.price, product.track_stock, product.variation_required, product.sort_order, product.is_active, product.code, product.description]);
       const variations = await client.query('SELECT name,sort_order,is_active,has_price,price_delta FROM product_variations WHERE product_id=$1 ORDER BY sort_order,id', [product.id]);
       for (const variation of variations.rows) await client.query('INSERT INTO product_variations (product_id,name,sort_order,is_active,has_price,price_delta) VALUES ($1,$2,$3,$4,$5,$6)', [copy.rows[0].id, variation.name, variation.sort_order, variation.is_active, variation.has_price, variation.price_delta]);
     }
@@ -970,6 +972,54 @@ app.post('/api/admin/reports/print', requireAdmin, async (req, res) => {
   } catch (err: any) { res.status(400).json({ error: err.message }); }
 });
 
+// Applica il listino completo in un'unica transazione, dopo l'anteprima client.
+app.post('/api/admin/products/import', requireAdmin, async (req, res) => {
+  const eventId = requestEventId(req);
+  const rows = req.body?.rows;
+  if (!eventId || !Array.isArray(rows) || rows.length < 1 || rows.length > 2000) {
+    res.status(400).json({ error: 'Listino non valido o vuoto.' }); return;
+  }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock($1, $2)', [73842, eventId]);
+    const seen = new Set<string>();
+    let created = 0, updated = 0;
+    for (const [index, row] of rows.entries()) {
+      const code = typeof row.code === 'string' ? row.code.trim().toUpperCase() : '';
+      if (!code || !validProduct(row) || seen.has(code)) throw new Error(`Riga ${index + 2}: codice duplicato o dati non validi.`);
+      seen.add(code);
+      const target = await client.query('SELECT id FROM products WHERE event_id=$1 AND upper(btrim(code))=$2 FOR UPDATE', [eventId, code]);
+      if (target.rowCount) {
+        await client.query('SELECT id FROM product_variations WHERE product_id=$1 FOR UPDATE', [target.rows[0].id]);
+        const version = await client.query(`SELECT md5(to_jsonb(p)::text || COALESCE((SELECT jsonb_agg(to_jsonb(pv) ORDER BY pv.id)::text FROM product_variations pv WHERE pv.product_id=p.id), '[]')) AS version FROM products p WHERE p.id=$1`, [target.rows[0].id]);
+        if (row.expected_version !== version.rows[0].version) throw new Error(`Riga ${index + 2}: articolo cambiato dopo l'anteprima. Ricarica il listino e ripeti l'importazione.`);
+      } else if (row.expected_version !== null) {
+        throw new Error(`Riga ${index + 2}: il listino è cambiato dopo l'anteprima. Ricaricalo e ripeti l'importazione.`);
+      }
+      const refs = await client.query(`SELECT 1 FROM categories c,departments d WHERE c.id=$1 AND c.event_id=$3 AND d.id=$2 AND d.event_id=$3`, [row.category_id,row.department_id,eventId]);
+      if (!refs.rowCount) throw new Error(`Riga ${index + 2}: categoria o reparto non valido.`);
+      let productId: number;
+      if (target.rowCount) {
+        productId = Number(target.rows[0].id);
+        await client.query(`UPDATE products SET name=$1,price=$2,category_id=$3,department_id=$4,track_stock=$5,stock_qty=$6,variation_required=$7,is_active=$8,description=$11 WHERE id=$9 AND event_id=$10`, [row.name.trim(),row.price,row.category_id,row.department_id,row.track_stock,row.track_stock ? row.stock_qty : 0,row.variation_required,row.is_active,productId,eventId,row.description ?? '']);
+        updated++;
+      } else {
+        const inserted = await client.query(`INSERT INTO products(event_id,code,name,price,category_id,department_id,track_stock,stock_qty,variation_required,is_active,description) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, [eventId,code,row.name.trim(),row.price,row.category_id,row.department_id,row.track_stock,row.track_stock ? row.stock_qty : 0,row.variation_required,row.is_active,row.description ?? '']);
+        productId = Number(inserted.rows[0].id);
+        created++;
+      }
+      await saveProductVariations(client,productId,row.variations.map((variation: any) => ({ ...variation, id: undefined })));
+    }
+    await client.query('COMMIT');
+    io.emit('menu:updated');
+    res.json({ created, updated });
+  } catch (err: any) {
+    await client.query('ROLLBACK');
+    res.status(400).json({ error: err.message || 'Importazione non riuscita.' });
+  } finally { client.release(); }
+});
+
 app.post('/api/admin/products', requireAdmin, async (req, res) => {
   const eventId = requestEventId(req); if (!eventId) { res.status(400).json({ error: 'Seleziona una sagra da gestire.' }); return; }
   if (!validProduct(req.body)) { res.status(400).json({ error: 'Controlla i dati dell’articolo.' }); return; }
@@ -978,10 +1028,10 @@ app.post('/api/admin/products', requireAdmin, async (req, res) => {
   try {
     await client.query('BEGIN');
     const result = await client.query(
-      `INSERT INTO products (event_id,name,price,category_id,department_id,track_stock,stock_qty,variation_required,is_active)
-       SELECT $1,$2,$3,c.id,d.id,$6,$7,$8,$9 FROM categories c, departments d
+      `INSERT INTO products (event_id,name,price,category_id,department_id,track_stock,stock_qty,variation_required,is_active,code,description)
+       SELECT $1,$2,$3,c.id,d.id,$6,$7,$8,$9,NULLIF($10,''),$11 FROM categories c, departments d
        WHERE c.id=$4 AND c.event_id=$1 AND d.id=$5 AND d.event_id=$1 RETURNING *`,
-      [eventId, name.trim(), price, category_id, department_id, track_stock, track_stock ? stock_qty : 0, variation_required, is_active !== false]
+      [eventId, name.trim(), price, category_id, department_id, track_stock, track_stock ? stock_qty : 0, variation_required, is_active !== false, (req.body.code ?? '').trim().toUpperCase(), req.body.description ?? '']
     );
     if (!result.rowCount) throw Object.assign(new Error('Categoria o reparto non valido per la sagra selezionata.'), { code: '23503' });
     const product = result.rows[0];
@@ -1008,10 +1058,10 @@ app.put('/api/admin/products/:id', requireAdmin, async (req, res) => {
     await client.query('BEGIN');
     const result = await client.query(
       `UPDATE products p SET name=$1, price=$2, category_id=c.id, department_id=d.id,
-       track_stock=$5, stock_qty=$6, variation_required=$7, is_active=$8
+       track_stock=$5, stock_qty=$6, variation_required=$7, is_active=$8, code=COALESCE(NULLIF($11,''),p.code), description=COALESCE($12,p.description)
        FROM categories c, departments d
        WHERE p.id=$9 AND p.event_id=$10 AND c.id=$3 AND c.event_id=$10 AND d.id=$4 AND d.event_id=$10 RETURNING p.*`,
-      [name.trim(), price, category_id, department_id, track_stock, track_stock ? stock_qty : 0, variation_required, is_active !== false, productId, eventId]
+      [name.trim(), price, category_id, department_id, track_stock, track_stock ? stock_qty : 0, variation_required, is_active !== false, productId, eventId, (req.body.code ?? '').trim().toUpperCase(), req.body.description ?? null]
     );
     if (!result.rowCount) {
       await client.query('ROLLBACK');
@@ -1051,7 +1101,7 @@ app.get('/api/menu', async (_req, res) => {
       WHERE c.event_id=$1 AND u.id=$2 AND u.is_active=TRUE ORDER BY c.sort_order,c.name`, [eventId, session.userId]);
     const categoryIds = permittedCategories.rows.filter((category) => category.is_enabled).map((category) => Number(category.id));
     const prodRes = await pool.query(`
-      SELECT p.id, p.category_id, p.department_id, p.name, p.price, p.track_stock, p.stock_qty, p.variation_required,
+      SELECT p.id, p.category_id, p.department_id, p.name, p.description, p.price, p.track_stock, p.stock_qty, p.variation_required,
              p.sort_order, p.is_active, c.is_beverage,
              COALESCE(json_agg(json_build_object('id', v.id, 'name', v.name, 'has_price', v.has_price, 'price_delta', v.price_delta)
                ORDER BY v.sort_order, v.id) FILTER (WHERE v.id IS NOT NULL AND v.is_active), '[]'::json) AS variations

@@ -1,4 +1,4 @@
-# AI_CONTEXT.md - Linee Guida di Sviluppo "Sagra POS"
+# AI_CONTEXT.md - Linee Guida di Sviluppo "SagraSoft"
 
 Questo file fornisce il contesto architetturale, funzionale e tecnico del progetto per assistere l'IA nei futuri sviluppi. **Seguire rigorosamente queste specifiche prima di generare o modificare codice.**
 
@@ -39,6 +39,8 @@ Questo file fornisce il contesto architetturale, funzionale e tecnico del proget
 
 ## 4. Mappa dei File Attuali
 * `server/src/db/init.sql`: Schema SQL multi-sagra: `events` identifica sagre/edizioni; stampanti, profili, reparti, categorie, prodotti e modalità d’ordine sono per `event_id`. Le modalità possono configurare stampante del riepilogo e reparto eventualmente sostituito. Le tabelle `user_category_settings`/`user_category_permissions` e `user_order_modes` applicano categorie e modalità per utente/edizione.
+* `server/src/db/insert-test.sql`: dati di prova per menu, utenti, ordini, storico e statistiche; eseguire dopo `init.sql` su un database appena inizializzato.
+* In questa fase di test le modifiche allo schema si fanno direttamente in `init.sql`, senza creare script di migrazione o garantire retrocompatibilità con i dati e gli schemi precedenti. `init.sql` elimina e ricrea la struttura; `insert-test.sql` inserisce i dati di prova.
 * `server/src/db/index.ts`: Pool di connessione PostgreSQL (`pg`) con caricamento esplicito di `server/.env` (porta container `5435` / `5432`).
 * `server/src/services/printerService.ts`: interfaccia driver, base ESC/POS, driver registrati per Sewoo SLK-TS100, Sewoo LK-T32EB e generico ESC/POS, costruzione ticket e trasporto TCP.
 * `server/src/services/printerHealthService.ts`: polling ogni 30 secondi con interpretazione di raggiungibilità, offline, carta, coperchio e guasti ESC/POS, con broadcast Socket.io sui cambi di stato.

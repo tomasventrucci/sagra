@@ -27,6 +27,8 @@
 
 - flag caratteri solo i maiuscolo ****
 
+- descrizione dell'articolo(cose dentro la grigliata)
+
 - pacchetto di installazione
 
 - scorporare init.sql da inserimento dati

@@ -26,6 +26,10 @@ L'accesso al sistema avviene tramite selezione rapida del profilo e inserimento 
 
 ## 3. Requisiti Funzionali per Modulo
 
+Ogni articolo può avere una descrizione facoltativa fino a 500 caratteri, consultabile dall'operatore tramite un pulsante informazioni sul menu. La descrizione non viene stampata ed è inclusa nel CSV e nella copia delle edizioni.
+
+L'importazione del listino usa un codice articolo stabile e univoco nella sagra. L'anteprima mostra i dati, le creazioni, gli aggiornamenti, gli errori e le associazioni di categorie/reparti; la conferma applica il file intero o annulla tutte le modifiche. Un articolo modificato dopo l'anteprima richiede una nuova lettura. I vecchi CSV senza codice non sono supportati.
+
 I profili di stampa configurano separatamente per comanda e riepilogo la visibilità di servizio, tavolo, cliente, coperti, cercapersone, operatore, numero ordine e ora. Articoli, variazioni, prezzi e totale del riepilogo restano presenti; le ristampe mantengono il contenuto originale.
 
 Le variazioni possono avere un supplemento configurabile per articolo: il prezzo finale comprende il prezzo base e il supplemento. Sconti e omaggi si applicano al prezzo completo. Nome e supplemento applicati sono conservati nella riga ordine; le statistiche mostrano il valore lordo comprensivo e separatamente i supplementi, senza sommarli due volte.

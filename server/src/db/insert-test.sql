@@ -1,10 +1,97 @@
--- Dati dimostrativi per provare la dashboard Statistiche e lo storico ordini.
--- Eseguire con: psql -d NOME_DATABASE -f server/src/db/test-statistiche.sql
--- Crea/usa una sagra di test NON attiva per le statistiche e inserisce tre ordini
--- di test nella sagra attiva per renderli visibili nello storico dell'operatore.
--- Non invia stampe. Eseguibile più volte: sostituisce solo i propri ordini demo.
+-- DATI DI PROVA SAGRASOFT
+-- Eseguire dopo init.sql su un database appena inizializzato.
+-- Crea menu, utenti, ordini dimostrativi e statistiche. Non invia stampe.
 
 BEGIN;
+
+-- ============================================================================
+-- 4. DATI INIZIALI DI ESEMPIO (SEED DATA)
+-- ============================================================================
+
+-- 4.1 Evento Attivo
+INSERT INTO events (name, is_active) VALUES 
+('Festa della Birra 2026', TRUE);
+
+INSERT INTO print_profiles (event_id, name) VALUES
+(1, 'Interno'),
+(1, 'Esterno');
+
+-- 4.2 Utenti (Admin, Camerieri Palmare, Monitor Cucina)
+INSERT INTO users (name, pin_code, role) VALUES 
+('Capo Sagra (Admin)', '0000', 'ADMIN'),
+('Cassa Centrale', '1111', 'OPERATOR'),
+('Giulia (Palmare 1)', '1234', 'OPERATOR'),
+('Marco (Palmare 2)', '2222', 'OPERATOR'),
+('Luca (Palmare 3)', '3333', 'OPERATOR'),
+('Monitor Cucina', '9999', 'KITCHEN');
+
+INSERT INTO order_modes (event_id,name,requires_table,requires_customer,requires_covers,requires_pager,sort_order) VALUES
+(1,'Tavolo',TRUE,TRUE,TRUE,FALSE,1),
+(1,'Banco',FALSE,FALSE,FALSE,FALSE,2),
+(1,'Asporto',FALSE,FALSE,FALSE,TRUE,3);
+
+INSERT INTO user_order_modes (event_id,user_id,order_mode_id,is_default)
+SELECT 1,u.id,m.id,
+       (u.name='Cassa Centrale' AND m.name='Banco') OR (u.name<>'Cassa Centrale' AND m.name='Tavolo')
+FROM users u CROSS JOIN order_modes m
+WHERE u.role IN ('OPERATOR','KITCHEN') AND m.event_id=1;
+
+-- 4.3 Stampanti Sewoo di esempio (marca/modello selezionano il driver dedicato)
+INSERT INTO printers (event_id, name, manufacturer, model, printer_ip, printer_port, codepage_byte, enable_buzzer, profile_id) VALUES
+(1, 'Stampante Cucina', 'SEWOO', 'SLK-TS100', '192.168.1.201', 9100, 19, TRUE, (SELECT id FROM print_profiles WHERE event_id=1 AND name='Interno')),
+(1, 'Stampante Griglia', 'SEWOO', 'LK-T32EB', '192.168.1.202', 9100, 19, TRUE, (SELECT id FROM print_profiles WHERE event_id=1 AND name='Interno')),
+(1, 'Stampante Bar', 'SEWOO', 'SLK-TS100', '192.168.1.203', 9100, 19, TRUE, (SELECT id FROM print_profiles WHERE event_id=1 AND name='Interno'));
+
+-- 4.4 Reparti e stampante associata
+INSERT INTO departments (event_id, name, printer_id, print_covers) VALUES
+(1, 'Cucina', 1, FALSE),
+(1, 'Griglia', 2, FALSE),
+(1, 'Bar', 3, TRUE); -- Bar stampa sempre i COPERTI in grande
+
+-- 4.5 Categorie Menu
+INSERT INTO categories (event_id, name, color_hex, sort_order, is_beverage) VALUES
+(1, 'Primi Piatti', '#EF4444', 1, FALSE),   -- Rosso
+(1, 'Secondi & Griglia', '#F97316', 2, FALSE), -- Arancione
+(1, 'Contorni', '#22C55E', 3, FALSE),       -- Verde
+(1, 'Bevande & Bar', '#3B82F6', 4, TRUE),   -- Blu (is_beverage = TRUE per Omaggio Bere)
+(1, 'Dolci & Caffè', '#A855F7', 5, FALSE);  -- Viola
+
+-- 4.6 Prodotti Menu
+INSERT INTO products (event_id, category_id, department_id, name, price, track_stock, stock_qty, sort_order) VALUES
+-- Primi (Cat 1 -> Reparto 1 Cucina)
+(1, 1, 1, 'Tagliatelle al Ragù', 8.50, TRUE, 120, 1),
+(1, 1, 1, 'Gnocchi al Pomodoro', 7.50, TRUE, 80, 2),
+(1, 1, 1, 'Lasagne al Forno', 9.00, TRUE, 50, 3),
+
+-- Secondi (Cat 2 -> Reparto 2 Griglia)
+(1, 2, 2, 'Grigliata Mista', 13.00, TRUE, 90, 1),
+(1, 2, 2, 'Tagliata di Manzo', 15.00, TRUE, 40, 2),
+(1, 2, 2, 'Panino con Salamella', 6.00, FALSE, 0, 3),
+
+-- Contorni (Cat 3 -> Reparto 1 Cucina)
+(1, 3, 1, 'Patatine Fritte', 4.00, FALSE, 0, 1),
+(1, 3, 1, 'Insalata Mista', 3.50, FALSE, 0, 2),
+
+-- Bevande (Cat 4 -> Reparto 3 Bar - is_beverage = TRUE)
+(1, 4, 3, 'Acqua Naturale 1L', 1.50, FALSE, 0, 1);
+
+INSERT INTO product_variations (product_id, name, sort_order) VALUES
+(1, 'Senza formaggio', 1), (1, 'Porzione abbondante', 2), (1, 'Da asporto', 3),
+(2, 'Senza formaggio', 1), (2, 'In bianco', 2),
+(3, 'Ben calda', 1), (3, 'Da asporto', 2),
+(4, 'Ben cotta', 1), (4, 'Senza salsiccia', 2), (4, 'Senza costine', 3),
+(5, 'Al sangue', 1), (5, 'Media cottura', 2), (5, 'Ben cotta', 3), (5, 'Rucola e grana', 4),
+(6, 'Con cipolla', 1), (6, 'Senza cipolla', 2), (6, 'Con peperoni', 3), (6, 'Ketchup/Maio', 4),
+(7, 'Senza sale', 1), (7, 'Bustine maionese', 2), (7, 'Bustine ketchup', 3),
+(8, 'Condita', 1), (8, 'Scondita', 2),
+(9, 'Fresca', 1), (9, 'Fuori frigo', 2);
+
+-- Dati dimostrativi per provare la dashboard Statistiche e lo storico ordini.
+-- Dati per statistiche e storico, inclusi nel caricamento dei dati di prova.
+-- Crea/usa una sagra di test NON attiva per le statistiche e inserisce tre ordini
+-- di test nella sagra attiva per renderli visibili nello storico dell'operatore.
+-- Non invia stampe. L'intero file è destinato a un database appena inizializzato.
+
 
 INSERT INTO events (name, is_active)
 VALUES ('TEST - Statistiche', FALSE)
@@ -270,8 +357,8 @@ SELECT event_id, user_id, order_mode_id, order_mode_name, NULL, daily_number, ta
        GREATEST(gross_total - discount_amount, 0), payment_method, order_status, created_at
 FROM numbered_orders;
 
-INSERT INTO order_items (event_id, order_id, product_id, department_id, product_name, unit_price, quantity, is_beverage, variation_id)
-SELECT e.id, o.id, p.id, p.department_id, p.name, p.price, l.quantity, c.is_beverage, v.id
+INSERT INTO order_items (event_id, order_id, product_id, department_id, product_name, unit_price, quantity, is_beverage, variation_id, variation_name, variation_price)
+SELECT e.id, o.id, p.id, p.department_id, p.name, p.price, l.quantity, c.is_beverage, v.id, COALESCE(v.name, ''), COALESCE(v.price_delta, 0)
 FROM fixture_order_lines l
 JOIN fixture_order_headers h ON h.fixture_no = l.fixture_no
 JOIN events e ON e.name = 'TEST - Statistiche'

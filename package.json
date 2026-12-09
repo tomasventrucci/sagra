@@ -1,10 +1,10 @@
 {
-  "name": "sagra-pos",
+  "name": "sagrasoft",
   "version": "1.0.0",
   "scripts": {
     "install:all": "cd server && npm install && cd ../client && npm install",
     "build": "cd client && npm run build && cd ../server && npm run build",
     "start": "node server/dist/server.js",
-    "pm2:start": "pm2 start server/dist/server.js --name sagra-pos && pm2 save"
+    "pm2:start": "pm2 start server/dist/server.js --name sagrasoft && pm2 save"
   }
 }

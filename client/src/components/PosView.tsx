@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { ShoppingCart } from 'lucide-react';
+import { Info, ShoppingCart } from 'lucide-react';
 import { useOrderStore, type DisplayMode, type Product } from '../store/useOrderStore';
 import { TableHeader } from './TableHeader';
 import { CartSidebar } from './CartSidebar';
+import { InfoDialog } from './MessageDialog';
 
 export interface Category {
   id: number;
@@ -32,6 +33,7 @@ export function PosView({
 }: Props) {
   const [cartOpen, setCartOpen] = useState(false);
   const [productForVariation, setProductForVariation] = useState<Product | null>(null);
+  const [productInfo, setProductInfo] = useState<Product | null>(null);
   const store = useOrderStore();
   const filteredProducts = products.filter((p) => p.category_id === selectedCat);
   const cartCount = store.items.reduce((total, item) => total + item.quantity, 0);
@@ -63,11 +65,11 @@ export function PosView({
           {filteredProducts.map((prod) => {
             const isSoldOut = prod.track_stock && prod.stock_qty <= 0;
             return (
+              <div key={prod.id} className="relative">
               <button
-                key={prod.id}
                 disabled={isSoldOut}
                 onClick={() => prod.variation_required ? setProductForVariation(prod) : store.addItem(prod)}
-                className={`p-3 rounded-xl shadow-sm text-left flex flex-col justify-between ${mobileLayout ? 'min-h-[116px]' : 'min-h-[96px]'} border-2 transition-transform active:scale-95 ${
+                className={`w-full h-full p-3 rounded-xl shadow-sm text-left flex flex-col justify-between ${prod.description?.trim() ? 'pr-12' : ''} ${mobileLayout ? 'min-h-[116px]' : 'min-h-[96px]'} border-2 transition-transform active:scale-95 ${
                   isSoldOut
                     ? 'bg-slate-200 border-slate-300 opacity-50 cursor-not-allowed'
                     : 'bg-white border-transparent hover:border-blue-500'
@@ -91,11 +93,14 @@ export function PosView({
                   )}
                 </div>
               </button>
+              {prod.description?.trim() && <button type="button" aria-label={`Informazioni su ${prod.name}`} onClick={() => setProductInfo(prod)} className="absolute right-2 top-2 flex h-10 w-10 items-center justify-center rounded-full text-blue-700 hover:bg-blue-50 focus:outline-none focus:ring-2 focus:ring-blue-500"><Info size={20}/></button>}
+              </div>
             );
           })}
         </div>
       </div>
 
+      {productInfo && <InfoDialog title={productInfo.name} message={productInfo.description} onClose={() => setProductInfo(null)}/>}
       {productForVariation && <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4" onClick={() => setProductForVariation(null)}>
         <section role="dialog" aria-modal="true" aria-labelledby="required-variation-title" onClick={(event) => event.stopPropagation()} className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl">
           <h2 id="required-variation-title" className="text-xl font-extrabold">Scegli una variazione</h2>

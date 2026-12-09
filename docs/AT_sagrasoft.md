@@ -19,6 +19,10 @@ L'intero ecosistema gira all'interno della rete locale della sagra, eliminando q
 
 ## 2. Schema del Database (PostgreSQL)
 
+`products.description` contiene il testo informativo facoltativo, restituito dalle API del menu e conservato in import/export e copia edizioni; non viene incluso nei documenti di stampa.
+
+`products.code` identifica l'articolo nella sagra con indice univoco normalizzato e viene copiato nelle nuove edizioni. L'API di importazione verifica i dati e confronta uno snapshot dell'articolo e delle sue variazioni con la versione mostrata in anteprima prima di applicare le righe in una transazione. Una modifica concorrente provoca il rollback dell'intero import.
+
 `print_profiles.uppercase_sections` configura la conversione in maiuscolo per settore e layout. Il driver converte il testo al momento della stampa, senza modificare il documento salvato; la ristampa usa il profilo attuale.
 
 `print_profiles.visible_fields` contiene i flag per ciascun dato ordine nei layout `internal` e `receipt`; i documenti vengono generati secondo il profilo e salvati per le ristampe.
@@ -381,7 +385,7 @@ Categorie, reparti e stampanti hanno esportazioni CSV distinte. Per un ripristin
 
 `events` rappresenta l'anagrafica delle sagre/edizioni e mantiene un solo record con `is_active=TRUE`. `printers`, `departments`, `categories` e `products` hanno `event_id`; vincoli univoci e FK composite impediscono di assegnare un articolo a categorie/reparti di un'altra edizione. `order_items.event_id` è vincolato sia all'ordine sia al prodotto/reparto della stessa edizione. Gli utenti restano condivisi. Il menu operatore e la creazione ordini usano sempre l'edizione attiva; la dashboard statistiche filtra una singola edizione.
 
-Le variazioni sono record in `product_variations`, esposti dall'API come oggetti con ID e nome; `products.variation_required` controlla se la scelta è obbligatoria per quello specifico articolo. Il menu operatore espone il flag e solo le variazioni attive. Il client apre il selettore prima dell'inserimento nel carrello e impedisce l'invio di righe obbligatorie senza variazione; `orderService` ripete la validazione lato server, verificando che la variazione appartenga all'articolo e sia attiva. Le righe d'ordine salvano `variation_id`, che supporta le statistiche per variazione. I dati iniziali si creano direttamente da `init.sql`, che reinizializza il database e inserisce i seed.
+Le variazioni sono record in `product_variations`, esposti dall'API come oggetti con ID e nome; `products.variation_required` controlla se la scelta è obbligatoria per quello specifico articolo. Il menu operatore espone il flag e solo le variazioni attive. Il client apre il selettore prima dell'inserimento nel carrello e impedisce l'invio di righe obbligatorie senza variazione; `orderService` ripete la validazione lato server, verificando che la variazione appartenga all'articolo e sia attiva. Le righe d'ordine salvano `variation_id`, che supporta le statistiche per variazione. `init.sql` ricrea lo schema; `insert-test.sql`, da eseguire dopo l'inizializzazione, inserisce i dati dimostrativi, inclusi quelli per statistiche e storico.
 
 La dashboard statistiche riceve dal report API le righe venduto separate per variazione. Il frontend le aggrega per articolo come visualizzazione predefinita; il flag **Mostra dettaglio variazioni** visualizza invece le righe separate. L'esportazione produce un file Excel `.xlsx` con i filtri correnti e due fogli: **Articoli**, con il totale coperti, una riga di totale articolo seguita dalle righe delle variazioni vendute, e **Operatori**, con numero ordini, coperti, lordo, sconti/omaggi, contanti, POS, totale incassato e non pagato. L'API `GET /api/admin/reports/summary` restituisce per operatore anche coperti e valore lordo.
 

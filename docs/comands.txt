@@ -25,7 +25,7 @@ Avvio prod
 npm install -g pm2
 
 # Avvia il server in background e salva la configurazione
-pm2 start server\dist\server.js --name sagra-pos
+pm2 start server\dist\server.js --name sagrasoft
 pm2 save
 
 http://localhost:3000

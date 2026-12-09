@@ -182,7 +182,7 @@ export default function App() {
         {feedback?.type === 'err' && <ErrorDialog title="Problema stampante" message={feedback.msg} onClose={() => setFeedback(null)}/>}
         <header className="bg-slate-900 text-white px-4 py-4 flex items-center justify-between shadow-md">
           <div>
-            <h1 className="font-bold text-lg leading-tight">SAGRA POS · AMMINISTRAZIONE</h1>
+            <h1 className="font-bold text-lg leading-tight">SAGRASOFT · AMMINISTRAZIONE</h1>
             <p className="text-xs text-slate-400">Configurazione · {activeEvent?.name ?? 'Nessuna sagra attiva'} · {store.operatorName}</p>
           </div>
           <button onClick={store.logoutUser} className="px-3.5 py-2 rounded-lg font-semibold flex items-center gap-2 bg-red-600/20 text-red-300 hover:bg-red-600 hover:text-white transition-colors">
@@ -256,9 +256,9 @@ export default function App() {
     <div className="min-h-screen flex flex-col">
       <header className="bg-slate-900 text-white px-2 py-1.5 sm:px-4 sm:py-3 flex items-center justify-between gap-2 shadow-md">
         <div className="min-w-0 flex-1 pr-1">
-          <h1 className="truncate font-bold text-sm sm:text-lg leading-tight">{operatorEventName || 'SAGRA POS'}</h1>
+          <h1 className="truncate font-bold text-sm sm:text-lg leading-tight">{operatorEventName || 'SAGRASOFT'}</h1>
           <p className="truncate text-[11px] sm:text-xs leading-tight text-slate-400 mt-0.5">
-            <span className="hidden sm:inline">SAGRA POS · </span><span className="hidden sm:inline">Operatore: </span><strong className="text-white">{store.operatorName}</strong>
+            <span className="hidden sm:inline">SAGRASOFT · </span><span className="hidden sm:inline">Operatore: </span><strong className="text-white">{store.operatorName}</strong>
           </p>
         </div>
         <div className="flex shrink-0 gap-1 sm:gap-2">

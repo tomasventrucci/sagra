@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist } from 'zustand/middleware';
 
 export type UserRole = 'ADMIN' | 'OPERATOR' | 'KITCHEN';
 export type DiscountType = 'NONE' | 'FREE_DRINKS' | 'FREE_ALL' | 'PERCENTAGE';
@@ -11,6 +11,7 @@ export interface Product {
   id: number;
   category_id: number;
   name: string;
+  description: string;
   price: number;
   track_stock: boolean;
   stock_qty: number;
@@ -266,7 +267,23 @@ export const useOrderStore = create<OrderState>()(
       },
     }),
     {
-      name: 'sagra-pos-cart',
+      name: 'sagrasoft-cart',
+      storage: createJSONStorage(() => ({
+        getItem: (name) => {
+          const current = localStorage.getItem(name);
+          if (current !== null) return current;
+          // Legge la vecchia chiave una volta per conservare sessione e carrello.
+          const previousName = ['sagra', 'pos', 'cart'].join('-');
+          const previous = localStorage.getItem(previousName);
+          if (previous !== null) {
+            localStorage.setItem(name, previous);
+            localStorage.removeItem(previousName);
+          }
+          return previous;
+        },
+        setItem: (name, value) => localStorage.setItem(name, value),
+        removeItem: (name) => localStorage.removeItem(name),
+      })),
       merge: (persistedState, currentState) => {
         const persisted = persistedState as Partial<OrderState> | undefined;
         const hasSavedOrder = Boolean(persisted?.items?.length || persisted?.tableNumber?.trim() || persisted?.customerName?.trim());
