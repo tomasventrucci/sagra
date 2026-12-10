@@ -1,3 +1,5 @@
+![Logo SagraSoft](../client/public/branding/logo-completo.png)
+
 # SagraSoft — Manuale utente
 
 **Destinatari:** amministratori e operatori di sagre, feste e stand gastronomici.  
@@ -160,6 +162,10 @@ Per modificare un utente, scegli **Modifica** e usa le schede:
 
 Se l'utente non vede una categoria o una modalità, verifica sia che sia attiva nella sagra sia che gli sia stata assegnata. Dopo una modifica al profilo, l'operatore potrebbe dover effettuare nuovamente l'accesso.
 
+### Configurare Satispay
+
+Seleziona la sagra da configurare e apri **Pagamenti**. Carica il QR code Satispay Business dell'attività (PNG o JPEG, massimo 1 MB), controlla che sia leggibile, abilita Satispay e premi **Salva**. Puoi sostituire o eliminare il QR; per applicare le modifiche premi nuovamente **Salva**. La copia della configurazione di una sagra include anche queste impostazioni: verifica che il QR appartenga all'attività corretta.
+
 ## 9. Prendere e pagare un ordine
 
 1. Accedi come operatore e verifica il nome della sagra attiva.
@@ -167,8 +173,8 @@ Se l'utente non vede una categoria o una modalità, verifica sia che sia attiva 
 3. Scegli una categoria e tocca gli articoli. Se una variazione è obbligatoria, selezionala prima di aggiungere l'articolo.
 4. Nel riepilogo modifica le quantità con `+` e `−`. Su tablet/smartphone apri il carrello dalla barra dedicata.
 5. Se serve, apri **Sconti e omaggi** e scegli l'opzione appropriata: nessuno, omaggio bere, omaggio totale o sconto percentuale. Gli omaggi scalano comunque le eventuali giacenze.
-6. Seleziona **Contanti** oppure **POS / Carta**. Incassa il pagamento prima della conferma.
-7. Premi **Conferma e stampa comanda** e rispondi agli eventuali avvisi. Quando la modalità richiede i coperti e sono zero, puoi annullare e correggere l'ordine oppure confermare.
+6. Seleziona **Contanti**, **POS / Carta** oppure **Satispay** se abilitato. Incassa il pagamento prima della conferma.
+7. Premi **Conferma e stampa comanda** e rispondi agli eventuali avvisi. Quando la modalità richiede i coperti e sono zero, puoi annullare e correggere l'ordine oppure confermare. Con Satispay e totale positivo compare il QR: il cliente lo inquadra e inserisce l'importo. Verifica l'incasso su Satispay Business, poi scegli **Pagamento verificato**; **Annulla** lascia l'ordine modificabile.
 
 Se è attivo l'aiuto per il resto e il totale in contanti è positivo, si apre il popup **Importo ricevuto**. Scegli l'importo esatto o un importo suggerito, oppure digitalo: il resto compare subito. **Annulla** torna all'ordine; **Conferma e stampa** procede quando l'importo copre il totale. Il valore ricevuto e il resto sono un aiuto temporaneo, non una nuova voce dell'ordine.
 

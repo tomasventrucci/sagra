@@ -32,6 +32,8 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
   const [loading, setLoading] = useState(false);
   const [coversWarningOpen, setCoversWarningOpen] = useState(false);
   const [cashChangeOpen, setCashChangeOpen] = useState(false);
+  const [satispay, setSatispay] = useState<{ enabled: boolean; eventId?: number; image?: string; hash?: string }>({ enabled: false });
+  const [satispayOpen, setSatispayOpen] = useState(false);
   const [cashReceivedInput, setCashReceivedInput] = useState('');
   const [discountOpen, setDiscountOpen] = useState(false);
   const [paymentOpen, setPaymentOpen] = useState(false);
@@ -49,6 +51,15 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
   const cashReceivedCents = Number.isFinite(parsedCashReceived) ? Math.round(parsedCashReceived * 100) : NaN;
 
   const continueSubmit = () => {
+    if (store.paymentMethod === 'SATISPAY') {
+      setLoading(true);
+      void fetch('/api/payment/satispay', { headers: { Authorization: `Bearer ${store.sessionToken}` }, cache: 'no-store' }).then(async (r) => {
+        const data = await r.json(); if (!r.ok) throw new Error(data.error || 'Impossibile caricare Satispay.');
+        if (!data.enabled || !data.image || !data.hash || data.eventId !== store.menuEventId) throw new Error('Satispay non è disponibile per la sagra attiva.');
+        setSatispay(data); if (totals.net > 0) setSatispayOpen(true); else await submitOrder();
+      }).catch((e) => onOrderError(e.message)).finally(() => setLoading(false));
+      return;
+    }
     if (store.cashChangeEnabled && store.paymentMethod === 'CASH' && totals.net > 0) {
       setCashReceivedInput('');
       setCashChangeOpen(true);
@@ -56,6 +67,13 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
     }
     void submitOrder();
   };
+
+  useEffect(() => {
+    if (!paymentOpen || !store.sessionToken) return;
+    let active = true;
+    fetch('/api/payment/satispay', { headers: { Authorization: `Bearer ${store.sessionToken}` }, cache: 'no-store' }).then((r) => r.ok ? r.json() : { enabled: false }).then((data) => { if (active) setSatispay(data); }).catch(() => { if (active) setSatispay({ enabled: false }); });
+    return () => { active = false; };
+  }, [paymentOpen, store.sessionToken, store.menuEventId]);
 
   useEffect(() => {
     const previousQuantities = previousQuantitiesRef.current;
@@ -105,7 +123,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
     continueSubmit();
   };
 
-  const submitOrder = async (receivedCents?: number) => {
+  const submitOrder = async (receivedCents?: number, confirmedSatispay?: { eventId: number; hash: string; amountCents: number }) => {
     if (!selectedMode) return;
     setLoading(true);
     store.setOrderSubmitting(true);
@@ -127,6 +145,10 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
           discountReason: store.discountReason,
           paymentMethod: store.paymentMethod,
           cashReceivedCents: receivedCents,
+          satispayConfirmed: Boolean(confirmedSatispay),
+          satispayEventId: confirmedSatispay?.eventId,
+          satispayQrHash: confirmedSatispay?.hash,
+          satispayAmountCents: confirmedSatispay?.amountCents,
           items: store.items.map((i) => ({
             productId: i.product.id,
             quantity: i.quantity,
@@ -274,7 +296,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
         </div>
 
         <div>
-          <button type="button" aria-expanded={paymentOpen} onClick={() => setPaymentOpen((open) => !open)} className={`flex w-full items-center justify-between rounded-xl bg-slate-50 px-3 ${mobileLayout ? 'py-3' : 'py-2'} text-left text-sm font-bold text-slate-700`}><span className="flex items-center gap-2"><CreditCard size={16}/> Pagamento · {store.paymentMethod === 'POS' ? 'POS / Carta' : 'Contanti'}</span><ChevronDown size={18} className={`transition-transform ${paymentOpen ? 'rotate-180' : ''}`}/></button>
+          <button type="button" aria-expanded={paymentOpen} onClick={() => setPaymentOpen((open) => !open)} className={`flex w-full items-center justify-between rounded-xl bg-slate-50 px-3 ${mobileLayout ? 'py-3' : 'py-2'} text-left text-sm font-bold text-slate-700`}><span className="flex items-center gap-2"><CreditCard size={16}/> Pagamento · {store.paymentMethod === 'POS' ? 'POS / Carta' : store.paymentMethod === 'SATISPAY' ? 'Satispay' : 'Contanti'}</span><ChevronDown size={18} className={`transition-transform ${paymentOpen ? 'rotate-180' : ''}`}/></button>
           {paymentOpen && <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
@@ -298,6 +320,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
           >
             POS / CARTA
           </button>
+          {(satispay.enabled || store.paymentMethod === 'SATISPAY') && <button type="button" onClick={() => store.setPaymentMethod('SATISPAY')} className={`rounded-lg border-2 font-bold ${mobileLayout ? 'py-2.5' : 'py-1.5'} ${store.paymentMethod === 'SATISPAY' ? 'border-red-600 bg-red-50 text-red-800' : 'border-slate-200 text-slate-600'}`}>SATISPAY</button>}
           </div>}
         </div>
 
@@ -310,6 +333,7 @@ export function CartSidebar({ onOrderSuccess, onOrderError, mobileLayout = false
         </button>
       </div>
 
+      {satispayOpen && <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/60 p-4" role="dialog" aria-modal="true" aria-labelledby="satispay-title"><section className="max-h-[95dvh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-5 text-center shadow-2xl"><h2 id="satispay-title" className="text-xl font-extrabold">Pagamento Satispay</h2><p className="mt-2 text-sm font-semibold text-slate-600">TOTALE DA PAGARE</p><p className="text-3xl font-extrabold">€ {formatCashLabel(dueCents)}</p><img src={satispay.image} alt="QR code Satispay dell’attività" className="mx-auto my-3 max-h-[35dvh] max-w-full bg-white p-2 object-contain"/><p className="text-sm text-slate-700">Il cliente inquadra il codice, inserisce l’importo e conferma. Verifica l’incasso su Satispay Business prima di proseguire.</p><div className="mt-5 flex justify-end gap-2"><button type="button" onClick={() => setSatispayOpen(false)} className="rounded-xl border px-4 py-2.5 font-semibold">Annulla</button><button type="button" disabled={loading || !satispay.eventId || !satispay.hash} onClick={() => { if (!satispay.eventId || !satispay.hash) return; setSatispayOpen(false); void submitOrder(undefined, { eventId: satispay.eventId, hash: satispay.hash, amountCents: dueCents }); }} className="rounded-xl bg-emerald-700 px-4 py-2.5 font-bold text-white disabled:opacity-50">Pagamento verificato</button></div></section></div>}
       {cashChangeOpen && <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/60 p-4" role="dialog" aria-modal="true" aria-labelledby="cash-change-title">
         <section className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl md:p-6">
           <h2 id="cash-change-title" className="text-xl font-extrabold text-slate-900">Importo ricevuto</h2>

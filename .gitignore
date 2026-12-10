@@ -1,2 +1,9 @@
 /server/.env
 /TODO.txt
+/installer/assets/
+/installer/verified-assets/
+# Pacchetti e log generati dal wizard Windows (i sorgenti in installer/ restano tracciabili)
+/output/installer-payload-*/
+/output/wizard-*/
+/output/installer-payload-*.log
+/output/wizard-*.log

@@ -19,6 +19,7 @@ DONE:
 - menu al posto di lista di bottoni su barra superiore **********
 - utente cucina **********
 - Vorrei che non fosse possibile accedere con lo stesso utente in due dispositivi differenti. se l'utente è già loggato in un dispositivo e si tenta l'accesso con lo stesso utente deve comparire un popup che descrive la situazione. i bottoni devono essere annulla e procedi. cliccando su annulla si blocca il processo di login e cliccando su procedi si disconnette l'utente da dove era connesso in precedenza e si crea una nuova sessione. *****************
+- pagamento satispay ************
 
 SVILUPPO FUTURO:
 - REFACTOR:Gestione funzionalità per utente/sagra: creare una struttura che permette di implementare una nuova funzionalità e che possa essere associata ad un utente in modo semplice. Questo task è un task di refactor/rework sulla struttura del codice invece che una nuova feature. *****SVILUPPO FUTURO*******KB*****

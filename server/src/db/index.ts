@@ -3,7 +3,7 @@ import path from 'path';
 import dotenv from 'dotenv';
 
 // Carica sempre il file .env dentro la cartella server/
-dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+dotenv.config({ path: process.env.SAGRASOFT_ENV_FILE || path.resolve(__dirname, '../../.env') });
 
 console.log('Configurazione DB caricata:', {
   host: process.env.DB_HOST,

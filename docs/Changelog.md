@@ -2,6 +2,29 @@
 
 Tutte le modifiche rilevanti, le scelte architetturali e i moduli implementati nel progetto sono documentati in questo file.
 
+## - 2026-12-10 (Pagamento Satispay con QR statico)
+* Configurazione del QR per sagra, conferma manuale dell'incasso e registrazione del metodo Satispay; aggiornati storico, statistiche, stampe ed export operatori.
+
+## - 2026-12-10 (Compatibilità installer Windows)
+* Corretta la trasmissione UTF-8 delle impostazioni al programma di configurazione quando il wizard usa Windows PowerShell 5.1.
+* Corretta la lettura dei dati del wizard, che Windows PowerShell poteva serializzare come oggetti anziché come stringhe durante la verifica di PostgreSQL.
+
+## - 2026-12-10 (Identità visiva)
+* Integrati i loghi SagraSoft nel login, nel menu laterale, nell'icona del browser, nel wizard Windows e nel manuale utente.
+
+## - 2026-12-09 (Wizard Windows sperimentale)
+* Corretto il controllo dell'account PostgreSQL dedicato su sistemi privi del comando Get-LocalUser e la generazione del wizard con Windows PowerShell.
+* Preparato un wizard Inno Setup per nuova installazione o aggiornamento, con variante leggera e variante con componenti inclusi, generabili con un comando senza npm.
+* L'aggiornamento prevede arresto del servizio, controllo dello schema registrato, backup e tentativo di ripristino della versione precedente in caso di errore. Restano necessarie le verifiche di installazione e aggiornamento su Windows dedicato e le procedure per futuri cambiamenti di schema.
+
+## - 2026-12-09 (Preparazione aggiornamenti Windows)
+* L'inizializzazione registra l'impronta dello schema; il controllo preliminare di aggiornamento verifica la compatibilità e crea un backup PostgreSQL senza sovrascrivere file esistenti.
+* Il payload applicativo include le sole dipendenze di produzione. Il wizard e l'aggiornamento automatico con modifiche allo schema restano da implementare e verificare.
+
+## - 2026-12-09 (Preparazione installazione Windows)
+* Avviata la preparazione dell'installer ibrido: risoluzione dei componenti da file locali o download esplicito, con versioni e checksum fissati, e inizializzazione protetta di un nuovo database con amministratore iniziale.
+* La procedura guidata e la distribuzione installabile non sono ancora complete.
+
 ## - 2026-12-09 (Trasferimento bozza tra postazioni)
 * Bozza sincronizzata sul server per utente e sagra e ripristinata nella nuova sessione; segnalazione se la vecchia postazione non conferma l'ultima sincronizzazione.
 * Conferma ordine idempotente per identificativo bozza e rimozione della bozza nella transazione di creazione, con serializzazione del cambio sessione e delle operazioni dello stesso utente.

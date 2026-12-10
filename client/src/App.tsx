@@ -13,6 +13,7 @@ import { AdminPrintersView } from './components/AdminPrintersView';
 import { AdminStatsView } from './components/AdminStatsView';
 import { AdminEventsView } from './components/AdminEventsView';
 import { AdminOrderModesView } from './components/AdminOrderModesView';
+import { AdminPaymentsView } from './components/AdminPaymentsView';
 import { ConfirmationDialog, ErrorDialog, InfoDialog } from './components/MessageDialog';
 
 type PrinterHealthSnapshot = {
@@ -29,7 +30,7 @@ type PrinterHealthSnapshot = {
 const printerHealthLine = (status: PrinterHealthSnapshot) => `${status.name} (IP ${status.ip}:${status.port}): ${status.message}`;
 
 export default function App() {
-  const [tab, setTab] = useState<'POS' | 'HISTORY' | 'ADMIN_EVENTS' | 'ADMIN_MENU' | 'ADMIN_PRINTERS' | 'ADMIN_USERS' | 'ADMIN_ORDER_MODES' | 'ADMIN_STATS'>('POS');
+  const [tab, setTab] = useState<'POS' | 'HISTORY' | 'ADMIN_EVENTS' | 'ADMIN_MENU' | 'ADMIN_PRINTERS' | 'ADMIN_USERS' | 'ADMIN_ORDER_MODES' | 'ADMIN_PAYMENTS' | 'ADMIN_STATS'>('POS');
   const [activeEvent, setActiveEvent] = useState<{ id: number; name: string } | null>(null);
   const [managedEvent, setManagedEvent] = useState<{ id: number; name: string } | null>(null);
   const [operatorEventName, setOperatorEventName] = useState('');
@@ -353,6 +354,7 @@ export default function App() {
                 { id: 'ADMIN_PRINTERS', label: 'Stampanti' },
                 { id: 'ADMIN_USERS', label: 'Utenti' },
                 { id: 'ADMIN_ORDER_MODES', label: 'Modalità ordine' },
+                { id: 'ADMIN_PAYMENTS', label: 'Pagamenti' },
                 { id: 'ADMIN_STATS', label: 'Statistiche' },
               ].map((item) => (
                 <button key={item.id} onClick={() => setTab(item.id as typeof tab)} className={`shrink-0 rounded-xl px-4 py-3 text-left font-semibold transition-colors ${tab === item.id ? 'bg-blue-700 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>
@@ -368,6 +370,8 @@ export default function App() {
               <AdminUsersView token={store.sessionToken} currentUserId={store.userId} eventId={managedEvent?.id ?? null} eventName={managedEvent?.name ?? ''} onAuthExpired={store.logoutUser} />
             ) : tab === 'ADMIN_ORDER_MODES' ? (
               <AdminOrderModesView token={store.sessionToken} eventId={managedEvent?.id ?? null} eventName={managedEvent?.name ?? ''} onAuthExpired={store.logoutUser} />
+            ) : tab === 'ADMIN_PAYMENTS' ? (
+              <AdminPaymentsView token={store.sessionToken} eventId={managedEvent?.id ?? null} eventName={managedEvent?.name ?? ''} onAuthExpired={store.logoutUser} />
             ) : (
               <AdminStatsView token={store.sessionToken} onAuthExpired={store.logoutUser} />
             )}

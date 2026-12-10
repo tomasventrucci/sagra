@@ -67,7 +67,7 @@ interface OrderState {
   discountType: DiscountType;
   discountPercentage: number;
   discountReason: string;
-  paymentMethod: 'CASH' | 'POS';
+  paymentMethod: 'CASH' | 'POS' | 'SATISPAY';
   items: CartItem[];
 
   loginUser: (id: number, name: string, role: UserRole, token: string, cashChangeEnabled: boolean, fontScale: number, draftTransferWarning?: boolean) => void;
@@ -86,7 +86,7 @@ interface OrderState {
   setSelectedOrderMode: (id: number) => void;
   setPickupCode: (code: string) => void;
   setDiscount: (type: DiscountType, percentage?: number, reason?: string) => void;
-  setPaymentMethod: (method: 'CASH' | 'POS') => void;
+  setPaymentMethod: (method: 'CASH' | 'POS' | 'SATISPAY') => void;
   addItem: (product: Product, variationId?: number | null, variationName?: string) => void;
   updateQty: (productId: number, variationId: number | null, delta: number) => void;
   moveOneToVariation: (productId: number, fromId: number | null, toId: number | null, toName: string) => void;

@@ -1,4 +1,5 @@
 import { pool } from '../db';
+import { createHash } from 'crypto';
 import { buildPrinterBuffer, sendPrinterBuffer, type PrintDocument, type PrinterConfig } from './printerService';
 
 export interface OrderItemInput {
@@ -18,7 +19,11 @@ export interface CreateOrderInput {
   discountType: 'NONE' | 'FREE_DRINKS' | 'FREE_ALL' | 'PERCENTAGE';
   discountPercentage?: number;
   discountReason?: string;
-  paymentMethod: 'CASH' | 'POS' | 'UNPAID';
+  paymentMethod: 'CASH' | 'POS' | 'SATISPAY' | 'UNPAID';
+  satispayConfirmed?: boolean;
+  satispayEventId?: number;
+  satispayQrHash?: string;
+  satispayAmountCents?: number;
   cashReceivedCents?: number;
   items: OrderItemInput[];
 }
@@ -30,7 +35,7 @@ export async function createOrderTransaction(input: CreateOrderInput, io: any) {
     await client.query('BEGIN');
 
     // 1. Recupera evento attivo
-    const eventRes = await client.query('SELECT id FROM events WHERE is_active = TRUE LIMIT 1');
+    const eventRes = await client.query('SELECT id FROM events WHERE is_active = TRUE LIMIT 1 FOR SHARE');
     if (eventRes.rowCount === 0) throw new Error('Nessuna serata attiva configurata.');
     const eventId = eventRes.rows[0].id;
 
@@ -142,6 +147,13 @@ export async function createOrderTransaction(input: CreateOrderInput, io: any) {
     }
 
     const netTotal = Math.max(0, Math.round((grossTotal - discountAmount) * 100) / 100);
+
+    if (input.paymentMethod === 'SATISPAY') {
+      const config = await client.query('SELECT satispay_enabled,satispay_qr FROM events WHERE id=$1 FOR SHARE', [eventId]);
+      const row = config.rows[0];
+      if (!row?.satispay_enabled || !row.satispay_qr) throw new Error('Satispay non è configurato per la sagra attiva.');
+      if (netTotal > 0 && (input.satispayConfirmed !== true || input.satispayEventId !== Number(eventId) || input.satispayQrHash !== createHash('sha256').update(row.satispay_qr).digest('hex') || input.satispayAmountCents !== Math.round(netTotal * 100))) throw new Error('La configurazione o il totale sono cambiati: verifica nuovamente il pagamento Satispay.');
+    }
 
     if (userRes.rows[0]?.cash_change_enabled && input.paymentMethod === 'CASH' && netTotal > 0) {
       if (!Number.isInteger(input.cashReceivedCents) || Number(input.cashReceivedCents) < Math.round(netTotal * 100)) {

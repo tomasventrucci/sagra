@@ -63,7 +63,7 @@ sessionSockets.on('connection', (socket) => {
         sessionSocketOwners.delete(token); });
 });
 const printerHealthMonitor = new printerHealthService_1.PrinterHealthMonitor(db_1.pool, (snapshot) => io.emit('printer:status', snapshot));
-app.use(express_1.default.json());
+app.use(express_1.default.json({ limit: '2mb' }));
 // 0.1 Lista utenti attivi per la schermata di login (senza esporre i PIN)
 app.get('/api/users', async (_req, res) => {
     try {
@@ -451,6 +451,89 @@ app.get('/api/admin/events', requireAdmin, async (_req, res) => {
         res.status(500).json({ error: err.message });
     }
 });
+app.get('/api/admin/satispay', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    if (!eventId) {
+        res.status(400).json({ error: 'Seleziona una sagra.' });
+        return;
+    }
+    try {
+        const result = await db_1.pool.query('SELECT satispay_enabled,satispay_qr,satispay_qr_mime FROM events WHERE id=$1', [eventId]);
+        if (!result.rowCount) {
+            res.status(404).json({ error: 'Sagra non trovata.' });
+            return;
+        }
+        const row = result.rows[0];
+        res.json({ enabled: row.satispay_enabled, image: row.satispay_qr ? `data:${row.satispay_qr_mime};base64,${row.satispay_qr.toString('base64')}` : null });
+    }
+    catch {
+        res.status(500).json({ error: 'Impossibile caricare la configurazione Satispay.' });
+    }
+});
+app.put('/api/admin/satispay', requireAdmin, async (req, res) => {
+    const eventId = requestEventId(req);
+    const { enabled, image } = req.body;
+    if (!eventId || typeof enabled !== 'boolean' || (image !== null && typeof image !== 'string')) {
+        res.status(400).json({ error: 'Configurazione Satispay non valida.' });
+        return;
+    }
+    let bytes = null;
+    let mime = null;
+    if (image) {
+        const match = /^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/]+={0,2})$/.exec(image);
+        if (!match || match[2].length > 1398104) {
+            res.status(400).json({ error: 'Usa un’immagine PNG o JPEG di massimo 1 MB.' });
+            return;
+        }
+        mime = match[1];
+        bytes = Buffer.from(match[2], 'base64');
+        const png = bytes.length >= 24 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+        const jpeg = bytes.length >= 4 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 && bytes[bytes.length - 2] === 255 && bytes[bytes.length - 1] === 217;
+        if (bytes.length > 1048576 || (mime === 'image/png' ? !png : !jpeg)) {
+            res.status(400).json({ error: 'Il file non è un’immagine PNG o JPEG valida.' });
+            return;
+        }
+    }
+    if (enabled && !bytes) {
+        res.status(400).json({ error: 'Carica un QR code prima di abilitare Satispay.' });
+        return;
+    }
+    try {
+        const result = await db_1.pool.query('UPDATE events SET satispay_enabled=$1,satispay_qr=$2,satispay_qr_mime=$3 WHERE id=$4 RETURNING id', [enabled, bytes, mime, eventId]);
+        if (!result.rowCount) {
+            res.status(404).json({ error: 'Sagra non trovata.' });
+            return;
+        }
+        io.emit('payment:updated', { eventId });
+        res.json({ saved: true });
+    }
+    catch {
+        res.status(500).json({ error: 'Impossibile salvare la configurazione Satispay.' });
+    }
+});
+app.get('/api/payment/satispay', async (req, res) => {
+    const session = requestSession(req);
+    if (!session) {
+        res.status(401).json({ error: 'Sessione scaduta. Accedi di nuovo.' });
+        return;
+    }
+    if (session.role !== 'OPERATOR') {
+        res.status(403).json({ error: 'Accesso riservato agli operatori.' });
+        return;
+    }
+    try {
+        const result = await db_1.pool.query('SELECT id,satispay_enabled,satispay_qr,satispay_qr_mime FROM events WHERE is_active=TRUE');
+        const row = result.rows[0];
+        if (!row?.satispay_enabled || !row.satispay_qr) {
+            res.json({ enabled: false });
+            return;
+        }
+        res.set('Cache-Control', 'no-store').json({ enabled: true, eventId: row.id, hash: (0, crypto_1.createHash)('sha256').update(row.satispay_qr).digest('hex'), image: `data:${row.satispay_qr_mime};base64,${row.satispay_qr.toString('base64')}` });
+    }
+    catch {
+        res.status(500).json({ error: 'Impossibile caricare il QR Satispay.' });
+    }
+});
 app.post('/api/admin/categories', requireAdmin, async (req, res) => {
     const eventId = requestEventId(req);
     if (!eventId || !validCategory(req.body)) {
@@ -538,6 +621,7 @@ app.post('/api/admin/events', requireAdmin, async (req, res) => {
         const newId = Number(created.rows[0].id);
         const copied = { printers: 0, departments: 0, categories: 0, products: 0, printProfiles: 0, orderModes: 0 };
         if (copyConfiguration) {
+            await client.query('UPDATE events SET satispay_enabled=source.satispay_enabled,satispay_qr=source.satispay_qr,satispay_qr_mime=source.satispay_qr_mime FROM events source WHERE events.id=$1 AND source.id=$2', [newId, sourceId]);
             const sourceProfiles = await client.query('SELECT id,name,header_text,footer_text,header_size,order_info_size,items_size,footer_size,receipt_header_text,receipt_footer_text,receipt_header_size,receipt_order_info_size,receipt_items_size,receipt_footer_size,receipt_price_alignment,fonts,visible_fields,uppercase_sections FROM print_profiles WHERE event_id=$1 ORDER BY id', [sourceId]);
             copied.printProfiles = sourceProfiles.rowCount ?? 0;
             const profileMap = new Map();
@@ -1399,6 +1483,7 @@ const loadReport = async (filters) => {
                        COALESCE(SUM(o.discount_amount),0)::numeric(12,2) AS discount_total,
                        COALESCE(SUM(o.net_total) FILTER (WHERE o.payment_method='CASH'),0)::numeric(12,2) AS cash_net,
                        COALESCE(SUM(o.net_total) FILTER (WHERE o.payment_method='POS'),0)::numeric(12,2) AS pos_net,
+                       COALESCE(SUM(o.net_total) FILTER (WHERE o.payment_method='SATISPAY'),0)::numeric(12,2) AS satispay_net,
                        COALESCE(SUM(o.net_total) FILTER (WHERE o.payment_method='UNPAID'),0)::numeric(12,2) AS unpaid
                 FROM orders o JOIN users u ON u.id=o.user_id WHERE ${where}
                 GROUP BY u.id, u.name ORDER BY u.name`, values),
@@ -1406,7 +1491,7 @@ const loadReport = async (filters) => {
     const payments = Object.fromEntries(payment.rows.map((row) => [row.payment_method, row]));
     const discountByType = Object.fromEntries(discounts.rows.map((row) => [row.discount_type, row]));
     const totals = kpi.rows[0];
-    const paidNet = Number(payments.CASH?.amount ?? 0) + Number(payments.POS?.amount ?? 0);
+    const paidNet = Number(payments.CASH?.amount ?? 0) + Number(payments.POS?.amount ?? 0) + Number(payments.SATISPAY?.amount ?? 0);
     return { totals: { ...totals, paid_net: paidNet, unpaid_net: Number(payments.UNPAID?.amount ?? 0) }, payments, discounts: discountByType, products: products.rows, operators: operators.rows };
 };
 app.get('/api/admin/reports/meta', requireAdmin, async (_req, res) => {
@@ -1490,6 +1575,8 @@ app.post('/api/admin/reports/print', requireAdmin, async (req, res) => {
                 metric('Ordini', String(row?.order_count ?? 0));
                 metric('Sconti e omaggi', money(row?.discount_total));
                 metric('Contanti', money(row?.cash_net));
+                metric('POS', money(row?.pos_net));
+                metric('Satispay', money(row?.satispay_net));
                 separator();
             }
             metric('Ordini totali', String(report.totals.order_count));
@@ -1505,6 +1592,7 @@ app.post('/api/admin/reports/print', requireAdmin, async (req, res) => {
             metric('Netto incassato', money(report.totals.paid_net));
             metric('Contanti', money(report.payments.CASH?.amount));
             metric('POS', money(report.payments.POS?.amount));
+            metric('Satispay', money(report.payments.SATISPAY?.amount));
             metric('Da incassare', money(report.totals.unpaid_net));
             metric('Coperti', String(report.totals.covers));
             metric('Ordini', String(report.totals.order_count));

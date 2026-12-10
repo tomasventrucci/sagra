@@ -8,6 +8,10 @@
 | Database | PostgreSQL 15+ (con supporto transazioni ACID e Row-Level Locking) |
 | Infrastruttura | PC Windows 10 (Server Locale + Cassa Fissa) + Router Wi-Fi LAN + Stampanti Termiche TCP/IP (Porta 9100) |
 
+### Satispay con QR statico
+
+La tabella `events` conserva abilitazione, immagine `BYTEA` e tipo PNG/JPEG del QR, copiati con la configurazione dell'edizione. Le API admin permettono lettura e aggiornamento limitando il file a 1 MB; l'API operatore restituisce solo il QR della sagra attiva abilitata. Il popup non verifica la transazione: l'operatore attesta manualmente l'incasso. In fase di creazione ordine il server verifica che sagra, impronta SHA-256 del QR visualizzato e totale coincidano con quelli correnti; per un totale positivo richiede la conferma manuale. `orders.payment_method` include `SATISPAY`; statistiche, stampe, storico ed export lo conteggiano separatamente. La comunicazione con le API Satispay e il QR dinamico non sono implementati.
+
 ---
 
 ## 1. Architettura di Sistema (Offline-First LAN Unificata)
@@ -430,6 +434,8 @@ Nel carrello, quando si assegna una variazione a una riga con quantità superior
 ## 6. Configurazione Infrastrutturale (Server Windows 10 + Browser Tablet)
 
 ### 6.1 Server Centrale e Cassa Fissa (PC Windows 10)
+
+**Installer Windows sperimentale, non ancora distribuibile.** In `installer/` sono presenti il wizard Inno Setup, gli script di installazione e aggiornamento, un manifest di versioni/checksum e un resolver che usa componenti locali o li scarica esplicitamente. La nuova installazione può configurare PostgreSQL dedicato oppure usare un'istanza locale esistente. Per gli aggiornamenti sono previsti il controllo dell'impronta registrata, un backup e il tentativo di ripristino della versione applicativa precedente in caso di errore. L'installazione e l'aggiornamento completi devono ancora essere verificati su Windows dedicato; aggiornamenti che cambiano lo schema sono bloccati fino a una procedura specifica. I punti infrastrutturali seguenti descrivono l'obiettivo, non configurazioni già garantite dall'installer.
 
 - **Erogazione Unificata:** Il backend Node.js serve direttamente i file statici compilati del frontend React (`dist/`) sulla porta TCP 3000, gestendo sulla stessa porta sia le API REST sia le connessioni WebSocket.
 - **Continuità di Servizio:** Il processo Node.js viene registrato come servizio di sistema tramite PM2 (`pm2-windows-startup`) con avvio automatico al boot di Windows, evitando chiusure accidentali del terminale. Il servizio PostgreSQL è impostato su "Avvio Automatico".

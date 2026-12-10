@@ -62,7 +62,7 @@ export function HistoryView({ orders, onReprint }: Props) {
                   <p className="truncate text-lg font-extrabold text-slate-900">{ord.table_number ? `Tavolo ${ord.table_number}` : ord.order_mode_name}{ord.customer_name ? ` · ${ord.customer_name}` : ''}</p>
                   <p className="mt-1 text-xs font-medium text-slate-500">Ordine #{ord.daily_number} · {new Date(ord.created_at).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}{ord.covers > 0 ? ` · Coperti ${ord.covers}` : ''}{ord.pickup_code ? ` · Cercapersone ${ord.pickup_code}` : ''}</p>
                   <div className="mt-2 flex flex-wrap gap-2 text-xs font-semibold">
-                    <span className="rounded-full bg-slate-100 px-2.5 py-1">{ord.payment_method === 'CASH' ? 'Contanti' : ord.payment_method === 'POS' ? 'POS' : 'Da incassare'}</span>
+                    <span className="rounded-full bg-slate-100 px-2.5 py-1">{ord.payment_method === 'CASH' ? 'Contanti' : ord.payment_method === 'POS' ? 'POS' : ord.payment_method === 'SATISPAY' ? 'Satispay' : 'Da incassare'}</span>
                     {ord.discount_type !== 'NONE' && <span className="rounded-full bg-amber-100 px-2.5 py-1 text-amber-900">{discountLabels[ord.discount_type] ?? 'Sconto'} · € {Number(ord.discount_amount).toFixed(2)}</span>}
                   </div>
                 </div>

@@ -8,6 +8,7 @@ BEGIN;
 -- Pulizia preventiva (utile in fase di sviluppo/test)
 DROP VIEW IF EXISTS v_order_financial_summary CASCADE;
 DROP TABLE IF EXISTS print_jobs CASCADE;
+DROP TABLE IF EXISTS app_schema_metadata CASCADE;
 DROP TABLE IF EXISTS kitchen_deliveries CASCADE;
 DROP TABLE IF EXISTS kitchen_user_products CASCADE;
 DROP TABLE IF EXISTS order_drafts CASCADE;
@@ -31,13 +32,23 @@ DROP TABLE IF EXISTS events CASCADE;
 -- ============================================================================
 
 -- 1.1 Sessioni / Serate della Sagra
+CREATE TABLE app_schema_metadata (
+    id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    schema_sha256 CHAR(64) NOT NULL,
+    initialized_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE events (
     id SERIAL PRIMARY KEY,
     name VARCHAR(100) NOT NULL,
     is_active BOOLEAN NOT NULL DEFAULT FALSE,
+    satispay_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    satispay_qr BYTEA,
+    satispay_qr_mime VARCHAR(10),
     opened_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
     closed_at TIMESTAMP WITH TIME ZONE,
-    CONSTRAINT uq_events_name UNIQUE (name)
+    CONSTRAINT uq_events_name UNIQUE (name),
+    CONSTRAINT ck_satispay_qr CHECK ((satispay_qr IS NULL AND satispay_qr_mime IS NULL AND NOT satispay_enabled) OR (satispay_qr IS NOT NULL AND satispay_qr_mime IN ('image/png','image/jpeg')))
 );
 
 -- Garantisce che ci sia al massimo UN solo evento attivo contemporaneamente
@@ -59,11 +70,11 @@ CREATE TABLE print_profiles (
     receipt_header_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (receipt_header_size IN ('normal','doubleHeight','double')),
     receipt_order_info_size VARCHAR(20) NOT NULL DEFAULT 'double' CHECK (receipt_order_info_size IN ('normal','doubleHeight','double')),
     receipt_items_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (receipt_items_size IN ('normal','doubleHeight','double')),
+    receipt_footer_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (receipt_footer_size IN ('normal','doubleHeight','double')),
     visible_fields JSONB NOT NULL DEFAULT '{"internal":{"service":true,"table":true,"customer":true,"covers":true,"pager":true,"operator":true,"orderNumber":true,"time":true},"receipt":{"service":true,"table":true,"customer":true,"covers":true,"pager":true,"operator":true,"orderNumber":true,"time":true}}'::jsonb,
     uppercase_sections JSONB NOT NULL DEFAULT '{"internal":{"header":false,"orderInfo":false,"items":false,"footer":false},"receipt":{"header":false,"orderInfo":false,"items":false,"footer":false}}'::jsonb,
     fonts JSONB NOT NULL DEFAULT '{"internal":{"header":"A","orderInfo":"A","items":"A","footer":"A"},"receipt":{"header":"A","orderInfo":"A","items":"A","footer":"A"}}'::jsonb,
     receipt_price_alignment VARCHAR(6) NOT NULL DEFAULT 'right' CHECK (receipt_price_alignment IN ('left','right')),
-    receipt_footer_size VARCHAR(20) NOT NULL DEFAULT 'normal' CHECK (receipt_footer_size IN ('normal','doubleHeight','double')),
     CONSTRAINT uq_print_profiles_id_event UNIQUE (id, event_id)
 );
 CREATE UNIQUE INDEX uq_print_profiles_event_name ON print_profiles(event_id, lower(btrim(name)));
@@ -270,7 +281,7 @@ CREATE TABLE orders (
     net_total NUMERIC(10, 2) NOT NULL CHECK (net_total >= 0),
     
     -- Stato e Pagamento
-    payment_method VARCHAR(20) NOT NULL DEFAULT 'CASH' CHECK (payment_method IN ('CASH', 'POS', 'UNPAID')),
+    payment_method VARCHAR(20) NOT NULL DEFAULT 'CASH' CHECK (payment_method IN ('CASH', 'POS', 'SATISPAY', 'UNPAID')),
     status VARCHAR(20) NOT NULL DEFAULT 'SENT' CHECK (status IN ('SENT', 'COMPLETED', 'CANCELLED')),
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
     

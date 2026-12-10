@@ -56,7 +56,7 @@ export function AccountMenu({ open, onOpen, onClose, name, isAdmin, isKitchen = 
       <button type="button" aria-label="Chiudi menu" tabIndex={-1} onClick={onClose} className="absolute inset-0 bg-slate-950/60" />
       <aside ref={panel} id="account-menu" role="dialog" aria-modal="true" aria-labelledby="account-menu-title" className="account-menu-enter relative flex h-full w-[min(85vw,22rem)] flex-col overflow-y-auto bg-white p-4 text-slate-900 shadow-2xl">
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4">
-          <div className="min-w-0"><h2 id="account-menu-title" className="text-lg font-extrabold">Menu</h2><p className="break-words text-sm text-slate-600">{name}</p></div>
+          <div className="min-w-0"><img src="/branding/logo-scritta.png" alt="SagraSoft" className="mb-2 h-auto w-32 max-w-full" /><h2 id="account-menu-title" className="text-lg font-extrabold">Menu</h2><p className="break-words text-sm text-slate-600">{name}</p></div>
           <button type="button" onClick={onClose} aria-label="Chiudi menu" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100"><X size={22}/></button>
         </div>
         {!isAdmin && <nav aria-label="Menu operatore" className="flex flex-col gap-2 py-4">

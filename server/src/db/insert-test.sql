@@ -332,7 +332,7 @@ VALUES
   (4,  'TEST Statistiche - Luca',   '4',  4, 'PERCENTAGE', 10,  'Sconto test','POS',  'SENT',      date_trunc('day', NOW()) + interval '19 hours 30 minutes'),
   (5,  'TEST Statistiche - Marco',  '5',  2, 'FREE_ALL',    0,  'Ospiti',    'CASH', 'SENT',      date_trunc('day', NOW()) + interval '20 hours 05 minutes'),
   (6,  'TEST Statistiche - Luca',   '6',  3, 'NONE',        0,  NULL,       'CASH', 'SENT',      date_trunc('day', NOW()) + interval '20 hours 40 minutes'),
-  (7,  'TEST Statistiche - Giulia', '7',  2, 'NONE',        0,  NULL,       'POS',  'SENT',      date_trunc('day', NOW()) + interval '21 hours 10 minutes'),
+  (7,  'TEST Statistiche - Giulia', '7',  2, 'NONE',        0,  NULL,       'SATISPAY',  'SENT',  date_trunc('day', NOW()) + interval '21 hours 10 minutes'),
   (8,  'TEST Statistiche - Marco',  '8',  2, 'PERCENTAGE', 20,  'Sconto test','POS',  'SENT',      date_trunc('day', NOW()) - interval '1 day' + interval '19 hours 05 minutes'),
   (9,  'TEST Statistiche - Luca',   '9',  2, 'NONE',        0,  NULL,       'CASH', 'SENT',      date_trunc('day', NOW()) - interval '1 day' + interval '20 hours 10 minutes'),
   (10, 'TEST Statistiche - Giulia', '10', 2, 'NONE',        0,  NULL,       'CASH', 'CANCELLED', date_trunc('day', NOW()) + interval '21 hours 30 minutes'),
@@ -412,7 +412,7 @@ COMMIT;
 SELECT e.name AS edizione, COUNT(o.id)::INTEGER AS ordini_non_annullati,
        COALESCE(SUM(o.gross_total), 0)::NUMERIC(12,2) AS lordo,
        COALESCE(SUM(o.discount_amount), 0)::NUMERIC(12,2) AS sconti,
-       COALESCE(SUM(o.net_total) FILTER (WHERE o.payment_method IN ('CASH', 'POS')), 0)::NUMERIC(12,2) AS incassato
+       COALESCE(SUM(o.net_total) FILTER (WHERE o.payment_method IN ('CASH', 'POS', 'SATISPAY')), 0)::NUMERIC(12,2) AS incassato
 FROM events e
 LEFT JOIN orders o ON o.event_id = e.id AND o.status <> 'CANCELLED'
 WHERE e.name = 'TEST - Statistiche'

@@ -83,7 +83,7 @@ export function LoginView() {
         {/* SELEZIONE PROFILO */}
         <div className="md:col-span-6 bg-slate-50 p-6 border-b md:border-b-0 md:border-r border-slate-200 flex flex-col">
           <div className="mb-4">
-            <h1 className="text-2xl font-extrabold text-slate-900">SAGRASOFT</h1>
+            <h1><img src="/branding/logo-completo.png" alt="SagraSoft" className="mb-2 h-auto w-full max-w-[240px]" /></h1>
             <p className="text-sm text-slate-500">Seleziona il tuo profilo per iniziare</p>
           </div>
 

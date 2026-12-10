@@ -111,3 +111,20 @@ Progettare il modello complessivo prima di suddividere il lavoro in passi verifi
 - La licenza autorizza l'uso del software: non sostituisce l'isolamento dei dati tra Pro Loco, da progettare separatamente come descritto nella sezione 2.
 
 Prima dello sviluppo definire il formato della licenza, il legame con la macchina e la sua tolleranza ai cambi hardware, le durate, il flusso di emissione e recupero, le soglie di avviso, il comportamento durante il servizio, le operazioni accessibili a licenza non valida e il trattamento dei dati identificativi dell'installazione. Verificare installazione, rinnovo, scadenza, orologio anomalo, sostituzione hardware e funzionamento senza Internet.
+
+## 8. Satispay: integrazione automatica e QR dinamico
+
+**Stato: sviluppo futuro.** Il QR statico con verifica manuale è implementato.
+
+In una fase successiva si può valutare l'integrazione ufficiale Satispay Business con QR dinamico associato all'importo, verifica dell'esito lato server, credenziali protette e ambiente sandbox. Occorrerà gestire identificativi e stati dei pagamenti, annullamenti, esiti incerti, eventuali rimborsi, ripristino dopo disconnessioni o riavvii, evitare duplicazioni e riconciliare gli incassi. L'integrazione richiede connettività Internet e una progettazione specifica delle situazioni in cui il pagamento riesce ma la stampa fallisce. Fonti: [QR Business](https://support.satispay.com/it/articles/qr-code-business), [pagamento con codice dinamico](https://developers.satispay.com/docs/payment-dynamic-code) e [credenziali e sandbox](https://developers.satispay.com/docs/credentials).
+
+## 9. Stampe fallite e ristampa della comanda per reparto
+
+**Stato: sviluppo futuro prioritario.**
+
+Durante il servizio, una schermata per gli operatori abilitati deve mostrare le stampe fallite della sagra attiva con numero d'ordine, reparto, stampante, orario ed esito dell'ultimo tentativo. L'operatore deve poter vedere che l'ordine è stato acquisito e capire quale comanda richiede un intervento.
+
+- Consentire la ristampa della singola comanda per il reparto interessato, usando i dati dell'ordine originale e identificando il biglietto come ristampa. L'operazione lascia invariati ordine, incasso e giacenze e riguarda soltanto la comanda selezionata.
+- Registrare ogni tentativo con ordine, reparto, stampante, operatore, data e ora, esito ed eventuale errore. Rendere visibile lo storico nella schermata e aggiornare lo stato per tutte le postazioni.
+- Gestire richieste simultanee da più casse e distinguere un errore accertato da un esito incerto, per ridurre il rischio che il reparto prepari due volte la stessa comanda.
+- Verificare il flusso con 6–7 operatori e un carico rappresentativo di circa 1.000 ordini in cinque ore. Provare una stampante scollegata, una risposta persa durante la ristampa e due operatori che tentano di ristampare la stessa comanda.
